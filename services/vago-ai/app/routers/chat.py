@@ -21,6 +21,7 @@ SSE 事件类型说明（流式接口）：
 import json
 import logging
 import asyncio
+from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import StreamingResponse
@@ -177,7 +178,7 @@ async def chat_stream(
         answer_parts: list[str] = []
         sources: list[dict] = []
         response_context_labels: list[str] = []
-        agent_events: list[dict[str, str]] = []
+        agent_events: list[dict[str, Any]] = []
         structured_plan: dict | None = None
         stream_failed = False
         cancelled = False

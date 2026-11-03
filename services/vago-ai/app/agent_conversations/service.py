@@ -1,6 +1,7 @@
 """Agent 会话领域服务，负责用户隔离、分页与流式结果落库。"""
 
 import json
+from typing import Any
 from uuid import uuid4
 
 from sqlalchemy import delete, select
@@ -116,7 +117,7 @@ def record_assistant_message(
     content: str,
     sources: list[dict] | None = None,
     context_labels: list[str] | None = None,
-    agent_events: list[dict[str, str]] | None = None,
+    agent_events: list[dict[str, Any]] | None = None,
     structured_plan: dict | None = None,
 ) -> None:
     """仅在流式生成得到有效回答后保存 Agent 消息与可回放展示数据。"""

@@ -1,7 +1,7 @@
 """Agent 对话持久化 API 的请求与响应模型。"""
 
 from datetime import datetime
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
@@ -45,7 +45,8 @@ class ConversationMessageResponse(BaseModel):
     content: str
     sources: list[SourceCitation] = Field(default_factory=list)
     context_labels: list[str] = Field(default_factory=list, alias="contextLabels")
-    agent_events: list[dict[str, str]] = Field(default_factory=list, alias="agentEvents")
+    # 事件序号是整数；回放时保留事件原本的数据类型。
+    agent_events: list[dict[str, Any]] = Field(default_factory=list, alias="agentEvents")
     structured_plan: dict | None = Field(default=None, alias="structuredPlan")
     created_at: datetime = Field(alias="createdAt")
 
