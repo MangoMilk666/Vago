@@ -15,6 +15,6 @@ class PersonalContextPreview(BaseModel):
     live_footprints: dict[str, Any] | None = Field(default=None, alias="liveFootprints")
     preferences: dict[str, Any] = Field(default_factory=dict)
     memories: list[dict[str, Any]] = Field(default_factory=list)
-    knowledge_summary: dict[str, int] = Field(default_factory=dict, alias="knowledgeSummary")
+    knowledge_summary: dict[str, Any] = Field(default_factory=dict, alias="knowledgeSummary")
 
     model_config = ConfigDict(populate_by_name=True)

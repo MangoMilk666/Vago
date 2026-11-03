@@ -21,6 +21,7 @@ from app.agent_runtime.selection import (
     ToolSelectionPolicy,
 )
 from app.footprints import service as footprint_service
+from app.knowledge import service as knowledge_service
 from app.memory import service as memory_service
 from app.personal_context.schemas import PersonalContextPreview
 from app.personal_context.service import format_context_for_agent
@@ -76,6 +77,7 @@ class AgentRuntime:
             AgentTool("get_footprints_by_date_range", "正在读取指定日期范围旅行足迹", _get_footprints_by_date_range),
             AgentTool("get_user_preferences", "正在读取明确旅行偏好", _get_preferences),
             AgentTool("get_travel_memories", "正在读取旅行回忆摘要", _get_memories),
+            AgentTool("get_knowledge_source_summary", "正在读取个人知识资料目录", _get_knowledge_source_summary),
         ])
         self._selection_policy = selection_policy or ToolSelectionPolicy()
         self._max_read_steps = max_read_steps
@@ -112,7 +114,7 @@ class AgentRuntime:
 
         # 如果未授权或本轮问题无需个人事实，直接进入通用建议，空工具计划是正常结果。
         if not selection_plan.tool_calls:
-            status = "需要补充查询范围" if selection_plan.clarification else _no_tool_status(use_personal_context, use_rag)
+            status = "需要补充查询范围" if selection_plan.clarification else _no_tool_status(use_personal_context, bool(selection_plan.knowledge_query))
             events.append(_event("agent.status", status, trace_id=trace_id))
             return AgentRuntimePreparation(
                 trace_id,
@@ -170,7 +172,7 @@ class AgentRuntime:
 
         # 如果未授权或本轮问题无需个人事实，直接进入通用 LLM 对话，不读取领域事实。
         if not selection_plan.tool_calls:
-            status = "需要补充查询范围" if selection_plan.clarification else _no_tool_status(use_personal_context, use_rag)
+            status = "需要补充查询范围" if selection_plan.clarification else _no_tool_status(use_personal_context, bool(selection_plan.knowledge_query))
             yield AgentRuntimeProgress(_event("agent.status", status, trace_id=trace_id))
             yield AgentRuntimePreparation(
                 trace_id,
@@ -297,7 +299,7 @@ def _no_tool_status(use_personal_context: bool, use_rag: bool) -> str:
     # 如果旅行和个人资料授权均关闭，明确告知本轮没有可读取上下文。
     if not use_personal_context and not use_rag:
         return "本轮未启用个人旅行上下文"
-    return "本轮问题无需读取个人旅行资料，正在生成建议"
+    return "本轮尚未读取结构化旅行资料，正在确认其他信息来源" if use_rag else "本轮未读取个人旅行资料，正在生成建议"
 
 
 def _clarification_context(clarification: str | None) -> str | None:
@@ -442,6 +444,20 @@ def _get_memories(db: Session, user_uuid: str, _: dict[str, Any], __: dict[str, 
     return memory_service.get_agent_memory_context(db, user_uuid)
 
 
+def _get_knowledge_source_summary(db: Session, user_uuid: str, _: dict[str, Any], __: dict[str, Any]) -> dict[str, Any]:
+    """读取当前用户的知识资料数量、标题与状态，不读取原文。"""
+    sources = knowledge_service.list_sources(db, user_uuid)
+    return {
+        "sourceCount": len(sources),
+        "indexedSourceCount": sum(source.index_status.value == "INDEXED" for source in sources),
+        "sources": [
+            {"title": source.title, "parseStatus": source.parse_status.value, "indexStatus": source.index_status.value}
+            for source in sources[:20]
+        ],
+        "truncated": len(sources) > 20,
+    }
+
+
 def _read_limit(arguments: dict[str, Any], default: int = 3) -> int:
     """解析工具参数中的 limit；Domain Service 仍承担最终上限校验。"""
     value = arguments.get("limit", default)
@@ -490,6 +506,8 @@ def _store_tool_output(state: dict[str, Any], tool_name: str, output: Any) -> No
         state["preferences"] = output or {}
     elif tool_name == "get_travel_memories":
         state["memories"] = output or []
+    elif tool_name == "get_knowledge_source_summary":
+        state["knowledgeSummary"] = output or {}
 
 
 def _active_trip_uuid(state: dict[str, Any]) -> str | None:
@@ -592,6 +610,9 @@ def _has_live_footprints(live_footprints: dict[str, Any] | None) -> bool:
 
 def _summary_for_tool(tool_name: str, output: Any) -> str:
     """生成不含 GPS 原始坐标与内部数据结构的简短执行结果。"""
+    # 如果读取知识目录，只报告资料是否存在，具体标题留在授权上下文中。
+    if tool_name == "get_knowledge_source_summary":
+        return "已读取个人知识资料目录" if output and output.get("sourceCount") else "个人知识库暂无资料"
     # 如果读取的是当前进行中 Trip，根据是否存在结果说明当前行程状态。
     if tool_name == "get_current_active_trip":
         return "已读取当前进行中的行程" if output else "当前没有进行中的行程"

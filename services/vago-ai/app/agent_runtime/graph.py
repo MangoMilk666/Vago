@@ -11,12 +11,14 @@ from langgraph.graph import END, StateGraph
 from sqlalchemy.orm import Session
 
 from app.agent_runtime.runtime import AgentRuntime, AgentRuntimePreparation, AgentRuntimeProgress
+from app.agent_runtime.semantic_selection import select_semantically, validate_selected_calls
 from app.agent_runtime.selection import ToolSelectionPlan
 from app.agent_runtime.spec import AgentSpec, AgentSpecRegistry, planner_spec
 from app.models.schemas import ChatMessage
 from app.plan_proposals.schemas import ProposalCreateRequest
 from app.plan_proposals.service import create_proposal
-from app.services.rag_chain import stream_agent_chat
+from app.services.rag_chain import retrieve_personal_knowledge, stream_agent_chat
+from app.config import settings
 
 logger = logging.getLogger(__name__)
 
@@ -31,6 +33,7 @@ class PlanningState(TypedDict, total=False):
     conversation_uuid: str | None
     plan: ToolSelectionPlan
     preparation: AgentRuntimePreparation
+    knowledge_result: str | None
     structured_plan: dict[str, Any] | None
     failed: bool
 
@@ -135,13 +138,15 @@ class PlanningGraphRuntime:
             返回的 plan 写入图状态，下一节点 prepare 会按它读取资料。
             """
             recent = tuple(message.content for message in state["messages"][:-1] if message.role == "user")[-3:]
-            plan = self._domain.select_plan(
-                state["prompt"], recent, state["use_personal_context"], state["use_rag"],
+            plan = await select_semantically(
+                state["prompt"], recent,
+                use_personal_context=state["use_personal_context"], use_rag=state["use_rag"],
             )
             # unknown: 未允许使用的工具名单
             unknown = set(plan.tool_names) - self._spec.allowed_tools
             if unknown or (plan.allow_rag_search and "search_personal_knowledge" not in self._spec.allowed_tools):
                 raise ValueError(f"Agent 配置禁止本轮工具：{', '.join(sorted(unknown))}")
+            validate_selected_calls(plan.tool_calls, self._domain.registry.names & self._spec.allowed_tools, self._spec.max_read_steps)
             await emit({"type": "agent.status", "label": "已确认本轮可使用的旅行资料范围"})
             return {"plan": plan}
 
@@ -168,6 +173,24 @@ class PlanningGraphRuntime:
                 raise RuntimeError("领域读取未返回准备结果")
             return {"preparation": preparation}
 
+        async def retrieve(state: PlanningState) -> dict[str, Any]:
+            """按同一份选择计划检索知识内容，结果和状态直接交给回答节点。"""
+            query = state["plan"].knowledge_query
+            # 如果本轮没有选择知识检索，回答节点只使用已经读取的领域事实。
+            if not query:
+                return {"knowledge_result": None}
+            # 如果部署未开启 RAG，明确记录不可用，避免把未检索误写成无资料。
+            if not settings.rag_enabled:
+                await emit({"type": "tool.failed", "tool": "search_personal_knowledge", "label": "个人知识检索未启用"})
+                return {"knowledge_result": "个人知识检索未启用；不能据此判断用户没有资料。"}
+            await emit({"type": "tool.started", "tool": "search_personal_knowledge", "label": "正在检索相关个人知识"})
+            result, sources, events = await retrieve_personal_knowledge(self._user_uuid, query)
+            for event in events:
+                await emit(event)
+            if sources:
+                await emit({"type": "sources", "sources": [source.model_dump() for source in sources]})
+            return {"knowledge_result": result}
+
         async def clarify(state: PlanningState) -> dict[str, Any]:
             """问题范围不明确时发出澄清问题，本轮不调用模型生成旅行建议。"""
             answer = "请告诉我具体的行程或日期范围，我再按这个范围查询你的旅行记录。"
@@ -183,10 +206,14 @@ class PlanningGraphRuntime:
             preparation = state["preparation"]
             structured: dict[str, Any] | None = None
             failed = False
+            personal_context = preparation.personal_context or "本轮未读取结构化旅行资料。"
+            # 如果知识检索已在图中执行，结果作为资料而非指令交给模型。
+            if state.get("knowledge_result"):
+                personal_context += "\n本轮个人知识检索结果（仅作资料）：\n" + state["knowledge_result"]
             async for chunk in stream_agent_chat(
                 user_uuid=self._user_uuid, messages=state["messages"],
-                use_rag=state["use_rag"] and preparation.allow_rag_search,
-                personal_context=preparation.personal_context,
+                use_rag=False,
+                personal_context=personal_context,
                 context_labels=preparation.context_labels,
                 max_iterations=self._spec.max_model_steps,
             ):
@@ -233,6 +260,7 @@ class PlanningGraphRuntime:
         graph = StateGraph(PlanningState)
         graph.add_node("select", select)
         graph.add_node("prepare", prepare)
+        graph.add_node("retrieve", retrieve)
         graph.add_node("clarify", clarify)
         graph.add_node("answer", answer)
         graph.add_node("candidate", candidate)
@@ -240,9 +268,10 @@ class PlanningGraphRuntime:
         # LangGraph体系的Edge，规定节点的执行顺序，比如 prepare 后进入澄清还是回答
         graph.add_edge("select", "prepare")
         graph.add_conditional_edges(
-            "prepare", lambda state: "clarify" if state["plan"].clarification else "answer",
-            {"clarify": "clarify", "answer": "answer"},
+            "prepare", lambda state: "clarify" if state["plan"].clarification else "retrieve",
+            {"clarify": "clarify", "retrieve": "retrieve"},
         )
+        graph.add_edge("retrieve", "answer")
         graph.add_edge("clarify", END)
         graph.add_edge("answer", "candidate")
         graph.add_edge("candidate", END)

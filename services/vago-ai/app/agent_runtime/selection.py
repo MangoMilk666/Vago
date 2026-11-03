@@ -34,6 +34,7 @@ class ToolSelectionPlan:
     # 是否允许既有 LangChain 注册个人知识 RAG 工具；是否实际调用由 LLM 根据本轮问题决定。
     allow_rag_search: bool
     clarification: str | None = None
+    knowledge_query: str | None = None
 
     @property
     def tool_names(self) -> tuple[str, ...]:

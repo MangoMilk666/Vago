@@ -74,6 +74,7 @@ search_user_guides 工具返回的内容来源于用户上传的攻略文档，�
 6. GPS 采样数量只表示存在位置采样，不能证明具体到访地点；行程 destination 是行程声明，不等于实际到访。只有手动打卡名称能作为已记录地点，不得从坐标或点数猜地点。
 7. 若旅行足迹查询结果包含截断标记，必须说明当前是有限摘要、结果可能不完整，不得声称已列出全部地点或行程。
 8. 日期范围打卡若包含 locationQuery 且 locationScopeVerified 为 false，这些只是该日期范围的候选记录，城市归属未验证；不得声称候选都在该城市，也不得因候选名称不含城市词就回答该城市没有打卡。应说明数据边界并给出候选或请求用户缩小范围。
+9. 未调用知识检索、检索无命中和检索服务不可用是三种不同状态。不得将其中任何一种状态表述为用户没有上传资料；知识目录数量与索引状态以本轮实际读取的知识源摘要为准。
 
 ## 输出规范
 - 行程规划使用结构化格式：**第 X 天**：上午 / 下午 / 晚上 - 地点 - 活动 - 贴士
@@ -205,6 +206,14 @@ def _make_search_tool(
         ),
         args_schema=_SearchInput,
     )
+
+
+async def retrieve_personal_knowledge(user_uuid: str, query: str) -> tuple[str, list[SourceCitation], list[dict[str, str]]]:
+    """供图节点执行已选定的知识检索，复用原有向量检索与失败事件。"""
+    sources: list[SourceCitation] = []
+    events: list[dict[str, str]] = []
+    result = await _make_search_tool(user_uuid, sources, events).ainvoke({"query": query})
+    return result, sources, events
 
 
 def _retrieval_event(event_type: str, label: str, debug: str | None = None) -> dict[str, str]:
