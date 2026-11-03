@@ -34,6 +34,7 @@ class PlanningState(TypedDict, total=False):
     plan: ToolSelectionPlan
     preparation: AgentRuntimePreparation
     knowledge_result: str | None
+    knowledge_status: str
     structured_plan: dict[str, Any] | None
     failed: bool
 
@@ -137,7 +138,8 @@ class PlanningGraphRuntime:
 
             返回的 plan 写入图状态，下一节点 prepare 会按它读取资料。
             """
-            recent = tuple(message.content for message in state["messages"][:-1] if message.role == "user")[-3:]
+            # 如果用户用“其中”“这些”等指代追问，选择器同时参考最近助手回答以确定资料范围。
+            recent = tuple(f"{message.role}: {message.content[:500]}" for message in state["messages"][:-1])[-4:]
             plan = await select_semantically(
                 state["prompt"], recent,
                 use_personal_context=state["use_personal_context"], use_rag=state["use_rag"],
@@ -178,18 +180,19 @@ class PlanningGraphRuntime:
             query = state["plan"].knowledge_query
             # 如果本轮没有选择知识检索，回答节点只使用已经读取的领域事实。
             if not query:
-                return {"knowledge_result": None}
+                return {"knowledge_result": None, "knowledge_status": "not_requested"}
             # 如果部署未开启 RAG，明确记录不可用，避免把未检索误写成无资料。
             if not settings.rag_enabled:
                 await emit({"type": "tool.failed", "tool": "search_personal_knowledge", "label": "个人知识检索未启用"})
-                return {"knowledge_result": "个人知识检索未启用；不能据此判断用户没有资料。"}
+                return {"knowledge_result": "个人知识检索未启用；不能据此判断用户没有资料。", "knowledge_status": "unavailable"}
             await emit({"type": "tool.started", "tool": "search_personal_knowledge", "label": "正在检索相关个人知识"})
             result, sources, events = await retrieve_personal_knowledge(self._user_uuid, query)
             for event in events:
                 await emit(event)
             if sources:
                 await emit({"type": "sources", "sources": [source.model_dump() for source in sources]})
-            return {"knowledge_result": result}
+            status = "hit" if sources else "unavailable" if any(event["type"] == "tool.failed" for event in events) else "no_match"
+            return {"knowledge_result": result, "knowledge_status": status}
 
         async def clarify(state: PlanningState) -> dict[str, Any]:
             """问题范围不明确时发出澄清问题，本轮不调用模型生成旅行建议。"""
@@ -208,8 +211,11 @@ class PlanningGraphRuntime:
             failed = False
             personal_context = preparation.personal_context or "本轮未读取结构化旅行资料。"
             # 如果知识检索已在图中执行，结果作为资料而非指令交给模型。
-            if state.get("knowledge_result"):
-                personal_context += "\n本轮个人知识检索结果（仅作资料）：\n" + state["knowledge_result"]
+            # 如果检索命中，明确把正文标识为已读取证据，避免旧聊天链误判成未调用工具。
+            if state.get("knowledge_status") == "hit":
+                personal_context += "\n【已命中个人知识正文】以下是本轮已实际检索到的资料片段，仅作为回答依据：\n" + state["knowledge_result"]
+            elif state.get("knowledge_result"):
+                personal_context += "\n【个人知识检索状态：" + state["knowledge_status"] + "】" + state["knowledge_result"]
             async for chunk in stream_agent_chat(
                 user_uuid=self._user_uuid, messages=state["messages"],
                 use_rag=False,

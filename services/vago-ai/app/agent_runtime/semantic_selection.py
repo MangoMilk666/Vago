@@ -22,7 +22,8 @@ class SemanticDecision(BaseModel):
 
 
 TOOL_GUIDANCE = """你只负责选择读取资料的方式，不回答用户，也不读取资料。
-根据当前问题及最近追问的语义选择最少的必要工具；普通常识问题可以不选工具。
+根据当前问题及最近对话的语义选择最少的必要工具；普通常识问题可以不选工具。
+如果用户追问“其中的建议”“具体内容”，应从最近对话恢复所指资料并选择知识正文检索，不能把上轮目录摘要当作正文。
 可用领域工具及参数：
 - get_current_active_trip：正在进行的行程，无参数。
 - get_trip_itinerary_by_date：某个行程中某日期的日程，tripUuid 可用 $current_active_trip，date 可用 $current_date 或 YYYY-MM-DD。
@@ -97,7 +98,7 @@ async def select_semantically(
     """让模型判断所需资料，程序再收紧授权和工具参数。"""
     raw_decision = await get_chat_llm(streaming=True).with_structured_output(SemanticDecision, method="json_mode").ainvoke([
         ("system", TOOL_GUIDANCE + f"\n结构化旅行资料授权：{use_personal_context}；知识内容检索授权：{use_rag}。"),
-        ("human", f"最近用户提问：{list(recent_user_messages[-3:])}\n本轮问题：{prompt}"),
+        ("human", f"最近对话：{list(recent_user_messages[-4:])}\n本轮问题：{prompt}"),
     ])
     decision = SemanticDecision.model_validate(raw_decision)
     # 如果关闭旅行上下文，只保留单独授权的个人知识目录读取。

@@ -7,6 +7,7 @@ import pytest
 from app.agent_runtime.graph import PlanningGraphRuntime
 from app.agent_runtime.spec import AgentSpec, AgentSpecRegistry, planner_spec
 from app.agent_runtime.runtime import AgentRuntime
+from app.agent_conversations.service import get_messages
 from app.core.database import SessionLocal
 from app.main import app, lifespan
 from app.models.schemas import ChatMessage
@@ -121,3 +122,36 @@ def test_live_agent_selects_retrieval_only_when_needed(question: str, expected_t
         assert any(event.get("type") == "tool.completed" and event.get("tool") == expected_tool for event in events)
         assert any(event.get("type") == "sources" and event.get("sources") for event in events)
     assert any(event.get("type") == "text" and event.get("content") for event in events)
+
+
+@pytest.mark.skipif(
+    os.getenv("VAGO_LIVE_AGENT_TEST") != "1" or not os.getenv("VAGO_LIVE_AGENT_USER_UUID")
+    or not os.getenv("VAGO_LIVE_AGENT_CONVERSATION_UUID"),
+    reason="需要真实模型、数据库及已有对话",
+)
+def test_live_follow_up_uses_retrieved_guide_content() -> None:
+    """测试：沿用真实德国攻略会话追问时，回答依据检索正文提炼建议。"""
+    async def collect() -> list[dict]:
+        async with lifespan(app):
+            with SessionLocal() as db:
+                saved = get_messages(
+                    db, os.environ["VAGO_LIVE_AGENT_USER_UUID"],
+                    os.environ["VAGO_LIVE_AGENT_CONVERSATION_UUID"], limit=50,
+                ).messages
+                history = [ChatMessage(role=message.role, content=message.content) for message in saved[-4:-2]]
+                history.append(ChatMessage(role="user", content="我知道，但是我需要你具体提炼其中的旅游建议"))
+                chunks = [
+                    chunk async for chunk in PlanningGraphRuntime(db, os.environ["VAGO_LIVE_AGENT_USER_UUID"]).stream(
+                        messages=history, use_personal_context=True, use_rag=True, conversation_uuid=None,
+                    )
+                ]
+        return [json.loads(chunk[5:].strip()) for chunk in chunks if chunk.strip() != "data: [DONE]"]
+
+    events = asyncio.run(collect())
+    answer = "".join(event.get("content", "") for event in events if event.get("type") == "text")
+    assert any(event.get("type") == "tool.completed" and event.get("tool") == "search_personal_knowledge" for event in events)
+    assert any(event.get("type") == "sources" and event.get("sources") for event in events)
+    assert "没有读取到" not in answer and "没有获取到" not in answer and "重新同步" not in answer
+    assert "德国七天" in answer or "德国旅游攻略" in answer
+    assert any(topic in answer for topic in ("交通", "住宿", "预算", "路线", "餐饮", "景点"))
+    assert len(answer) > 100
