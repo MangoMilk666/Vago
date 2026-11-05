@@ -2,7 +2,7 @@
 
 import asyncio
 
-from app.services import rag_chain
+from app.services import personal_knowledge_retrieval
 
 
 def test_search_tool_returns_empty_result_as_observation(monkeypatch) -> None:
@@ -13,10 +13,10 @@ def test_search_tool_returns_empty_result_as_observation(monkeypatch) -> None:
     async def fake_search_by_user(**_kwargs) -> list[object]:
         return []
 
-    monkeypatch.setattr(rag_chain, "embed_query", fake_embed_query)
-    monkeypatch.setattr(rag_chain, "search_by_user", fake_search_by_user)
+    monkeypatch.setattr(personal_knowledge_retrieval, "embed_query", fake_embed_query)
+    monkeypatch.setattr(personal_knowledge_retrieval, "search_by_user", fake_search_by_user)
     observations: list[dict[str, str]] = []
-    tool = rag_chain._make_search_tool("user-a", [], observations)
+    tool = personal_knowledge_retrieval.make_search_tool("user-a", [], observations)
 
     result = asyncio.run(tool.ainvoke({"query": "当前日程"}))
 
@@ -33,9 +33,9 @@ def test_search_tool_returns_failure_as_debuggable_observation(monkeypatch) -> N
     async def failing_embed_query(_query: str) -> list[float]:
         raise ValueError("Embedding 维度不匹配：当前模型返回 1024 维")
 
-    monkeypatch.setattr(rag_chain, "embed_query", failing_embed_query)
+    monkeypatch.setattr(personal_knowledge_retrieval, "embed_query", failing_embed_query)
     observations: list[dict[str, str]] = []
-    tool = rag_chain._make_search_tool("user-a", [], observations)
+    tool = personal_knowledge_retrieval.make_search_tool("user-a", [], observations)
 
     result = asyncio.run(tool.ainvoke({"query": "当前日程"}))
 

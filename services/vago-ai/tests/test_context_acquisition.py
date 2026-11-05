@@ -5,7 +5,7 @@ from datetime import date, timedelta
 from typing import Any
 
 from app.agent_runtime.registry import AgentTool, ToolRegistry
-from app.agent_runtime.runtime import AgentRuntime, AgentRuntimePreparation, AgentRuntimeProgress
+from app.agent_runtime.context_acquisition import ContextAcquisition, AgentRuntimePreparation, AgentRuntimeProgress
 
 
 ALL_TOOL_NAMES = (
@@ -37,7 +37,7 @@ def _registry(overrides: dict[str, Any]) -> ToolRegistry:
 
 def test_runtime_respects_disabled_personal_context() -> None:
     """测试：关闭全部授权时，Runtime 不读取领域数据且仍返回可用准备结果。"""
-    preparation = AgentRuntime().prepare(
+    preparation = ContextAcquisition().prepare(
         None,
         "user-a",
         use_personal_context=False,
@@ -58,7 +58,7 @@ def test_runtime_continues_when_one_domain_tool_fails() -> None:
     def preference_tool(*_args: Any) -> dict[str, Any]:
         return {"hasExplicitPreference": True, "pace": "leisurely"}
 
-    runtime = AgentRuntime(_registry({
+    runtime = ContextAcquisition(_registry({
         "get_current_active_trip": failing_tool,
         "get_user_preferences": preference_tool,
     }))
@@ -76,7 +76,7 @@ def test_runtime_continues_when_one_domain_tool_fails() -> None:
 
 def test_runtime_streams_tool_events_in_execution_order() -> None:
     """测试：流式 Runtime 必须在工具完成时立即输出事件，而不是事后批量返回。"""
-    runtime = AgentRuntime(_registry({
+    runtime = ContextAcquisition(_registry({
         "get_current_active_trip": lambda *_args: {"uuid": "trip-a"},
     }))
 
@@ -113,7 +113,7 @@ def test_runtime_skips_personal_tools_for_general_question() -> None:
 
         return handler
 
-    runtime = AgentRuntime(_registry({
+    runtime = ContextAcquisition(_registry({
         "get_current_active_trip": record("get_current_active_trip", {"uuid": "trip-a"}),
     }))
     preparation = runtime.prepare(
@@ -144,7 +144,7 @@ def test_runtime_reads_current_trip_before_by_trip_footprints() -> None:
         calls.append(("get_checkins_by_trip", arguments))
         return {"recentCheckins": [{"locationName": "滨海湾花园"}]}
 
-    runtime = AgentRuntime(_registry({
+    runtime = ContextAcquisition(_registry({
         "get_current_active_trip": current_trip,
         "get_footprint_summary_by_trip": footprint,
         "get_checkins_by_trip": checkins,
@@ -172,7 +172,7 @@ def test_runtime_passes_tomorrow_to_itinerary_domain_service() -> None:
         calls.append(arguments)
         return {"dayDate": arguments["date"], "dayIndex": 2, "spots": ["明日日程景点"]}
 
-    runtime = AgentRuntime(_registry({
+    runtime = ContextAcquisition(_registry({
         "get_current_active_trip": lambda *_args: {"uuid": "trip-a"},
         "get_trip_itinerary_by_date": itinerary,
     }))
@@ -210,7 +210,7 @@ def test_runtime_uses_scoped_historical_checkins_without_current_trip_fallback()
             "groundingNote": "日期候选打卡，城市归属未验证。",
         }
 
-    runtime = AgentRuntime(_registry({
+    runtime = ContextAcquisition(_registry({
         "get_current_active_trip": current_trip,
         "get_checkins_by_date_range": checkins,
     }))
@@ -236,7 +236,7 @@ def test_runtime_uses_scoped_historical_checkins_without_current_trip_fallback()
 
 def test_runtime_marks_ambiguous_historical_checkin_as_clarification() -> None:
     """测试：未明确日期/行程的历史打卡请求携带澄清要求且不运行读取工具。"""
-    preparation = AgentRuntime(_registry({})).prepare(
+    preparation = ContextAcquisition(_registry({})).prepare(
         None,
         "user-a",
         use_personal_context=True,
@@ -263,7 +263,7 @@ def test_runtime_footprint_answer_context_does_not_supply_gps_coordinates() -> N
         "checkinsTruncated": True,
         "groundingNote": "GPS 数量不能证明具体到访地点。",
     }
-    runtime = AgentRuntime(_registry({
+    runtime = ContextAcquisition(_registry({
         "get_footprints_by_date_range": lambda *_args: footprints,
     }))
     preparation = runtime.prepare(
@@ -296,7 +296,7 @@ def test_runtime_skips_by_trip_tools_without_an_active_trip() -> None:
 
         return handler
 
-    runtime = AgentRuntime(_registry({
+    runtime = ContextAcquisition(_registry({
         "get_current_active_trip": record("get_current_active_trip", None),
         "get_footprint_summary_by_trip": record("get_footprint_summary_by_trip", {}),
         "get_checkins_by_trip": record("get_checkins_by_trip", {}),
@@ -325,7 +325,7 @@ def test_runtime_continues_after_initial_budget_when_more_selected_facts_are_nee
 
         return handler
 
-    runtime = AgentRuntime(_registry({
+    runtime = ContextAcquisition(_registry({
         "get_current_active_trip": record("get_current_active_trip", {"uuid": "trip-a"}),
         "get_footprint_summary_by_trip": record("get_footprint_summary_by_trip", {"automaticSampleCount": 2}),
         "get_checkins_by_trip": record("get_checkins_by_trip", {"recentCheckins": []}),
@@ -361,7 +361,7 @@ def test_runtime_stops_after_total_read_budget() -> None:
 
         return handler
 
-    runtime = AgentRuntime(_registry({
+    runtime = ContextAcquisition(_registry({
         "get_current_active_trip": record("get_current_active_trip", {"uuid": "trip-a"}),
         "get_footprint_summary_by_trip": record("get_footprint_summary_by_trip", {"automaticSampleCount": 1}),
         "get_checkins_by_trip": record("get_checkins_by_trip", {"recentCheckins": []}),

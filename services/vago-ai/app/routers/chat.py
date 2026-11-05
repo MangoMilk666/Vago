@@ -1,22 +1,4 @@
-"""
-AI 对话路由（Chat Router）。
-
-提供面向用户的 AI 对话接口，底层由 RAG Agent 驱动：
-  - POST /api/v1/ai/chat          非流式对话，等待完整回答后返回 JSON
-  - POST /api/v1/ai/chat/stream   流式对话，SSE 实时推送 token
-
-两个接口均需鉴权：
-  - 验证 HMAC-HS256 签名及过期时间（与 Java 共享 secret）
-  - 检查 Redis 黑名单（退出登录后 Java 侧写入）
-  - 从 JWT payload 提取 userUuid，无需客户端在请求体中传递
-
-SSE 事件类型说明（流式接口）：
-  {"type": "text",      "content": "..."}  — 文本 token，拼接后得到完整回答
-  {"type": "searching", "query":   "..."}  — Agent 正在检索个人资料
-  {"type": "sources",   "sources": [...]}  — 回答引用的个人资料来源（流结束前发送）
-  {"type": "error",     "message": "..."}  — 生成过程中的错误
-  data: [DONE]                             — 流结束标记
-"""
+"""Agent 对话 HTTP 入口：流式请求由规划图编排，非流式请求沿用回答服务。"""
 
 import json
 import logging
@@ -33,9 +15,9 @@ from app.models.schemas import ChatMessage, ChatRequest, ChatResponse, SourceCit
 from app.agent_conversations import service as conversation_service
 from collections.abc import AsyncIterator
 
-from app.agent_runtime import AgentRuntime, AgentRuntimePreparation, AgentRuntimeProgress
-from app.agent_runtime.graph import PlanningGraphRuntime
-from app.services.rag_chain import run_agent_chat, stream_agent_chat
+from app.agent_runtime import ContextAcquisition, AgentRuntimePreparation, AgentRuntimeProgress
+from app.agent_runtime.graph import PlanningAgentGraph
+from app.services.agent_response import run_agent_chat, stream_agent_chat
 from app.config import settings
 
 router = APIRouter()
@@ -184,7 +166,7 @@ async def chat_stream(
         cancelled = False
         try:
             # LangGraph 负责本轮工具选择、读取、澄清、回答与候选保存；SSE 仍沿用原客户端格式。
-            async for chunk in PlanningGraphRuntime(db, user_uuid).stream(
+            async for chunk in PlanningAgentGraph(db, user_uuid).stream(
                 messages=request.messages,
                 use_personal_context=request.use_personal_context,
                 use_rag=request.use_rag,
@@ -257,7 +239,7 @@ def _prepare_agent_runtime(
 ) -> AgentRuntimePreparation:
     """准备只读 Agent Runtime；整体初始化失败时仍保留普通对话能力。"""
     try:
-        return AgentRuntime().prepare(
+        return ContextAcquisition().prepare(
             db, user_uuid,
             use_personal_context=use_personal_context,
             use_rag=use_rag,
@@ -279,7 +261,7 @@ async def _stream_agent_runtime(
 ) -> AsyncIterator[AgentRuntimeProgress | AgentRuntimePreparation]:
     """为 SSE 路由提供逐步 Runtime 事件；异常时回退为普通对话。"""
     try:
-        async for update in AgentRuntime().stream_prepare(
+        async for update in ContextAcquisition().stream_prepare(
             db,
             user_uuid,
             use_personal_context=use_personal_context,

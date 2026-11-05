@@ -4,9 +4,9 @@ import os
 
 import pytest
 
-from app.agent_runtime.graph import PlanningGraphRuntime
+from app.agent_runtime.graph import PlanningAgentGraph
 from app.agent_runtime.spec import AgentSpec, AgentSpecRegistry, planner_spec
-from app.agent_runtime.runtime import AgentRuntime
+from app.agent_runtime.context_acquisition import ContextAcquisition
 from app.agent_conversations.service import get_messages
 from app.core.database import SessionLocal
 from app.main import app, lifespan
@@ -15,7 +15,7 @@ from app.models.schemas import ChatMessage
 
 def test_planner_spec_rejects_unregistered_tools() -> None:
     """测试：配置了不存在的领域工具时，Agent 不能启动。"""
-    tools = AgentRuntime().registry
+    tools = ContextAcquisition().registry
     spec = AgentSpec(role="planner", description="规划", allowed_tools=frozenset({"unknown_tool"}))
     with pytest.raises(ValueError, match="未注册工具"):
         AgentSpecRegistry([spec], tools)
@@ -23,7 +23,7 @@ def test_planner_spec_rejects_unregistered_tools() -> None:
 
 def test_planner_spec_has_bounded_registered_tools() -> None:
     """测试：主 Agent 仅获得明确注册的只读工具与可选知识检索。"""
-    tools = AgentRuntime().registry
+    tools = ContextAcquisition().registry
     spec = planner_spec(tools)
     assert spec.max_read_steps == 6
     assert spec.max_model_steps == 3
@@ -35,7 +35,7 @@ def test_graph_clarifies_ambiguous_travel_history_with_live_model() -> None:
     """测试：真实模型识别不明确的历史范围并返回带序号的澄清事件。"""
     async def collect() -> list[dict | str]:
         chunks = [
-            chunk async for chunk in PlanningGraphRuntime(None, "user-a").stream(
+            chunk async for chunk in PlanningAgentGraph(None, "user-a").stream(
                 messages=[ChatMessage(role="user", content="我以前在哪里打卡过？")],
                 use_personal_context=True, use_rag=False, conversation_uuid=None,
             )
@@ -57,7 +57,7 @@ def test_graph_rejects_tool_outside_agent_whitelist() -> None:
     async def collect() -> list[str]:
         spec = AgentSpec(role="planner", description="仅允许偏好", allowed_tools=frozenset({"get_user_preferences"}))
         return [
-            chunk async for chunk in PlanningGraphRuntime(None, "user-a", spec).stream(
+            chunk async for chunk in PlanningAgentGraph(None, "user-a", spec).stream(
                 messages=[ChatMessage(role="user", content="我当前行程是什么？")],
                 use_personal_context=True, use_rag=False, conversation_uuid=None,
             )
@@ -80,7 +80,7 @@ def test_live_knowledge_overview_uses_user_sources() -> None:
         async with lifespan(app):
             with SessionLocal() as db:
                 chunks = [
-                    chunk async for chunk in PlanningGraphRuntime(db, user_uuid).stream(
+                    chunk async for chunk in PlanningAgentGraph(db, user_uuid).stream(
                         messages=[ChatMessage(role="user", content="你对我的知识库了解多少？")],
                         use_personal_context=True, use_rag=True, conversation_uuid=None,
                     )
@@ -108,7 +108,7 @@ def test_live_agent_selects_retrieval_only_when_needed(question: str, expected_t
         async with lifespan(app):
             with SessionLocal() as db:
                 chunks = [
-                    chunk async for chunk in PlanningGraphRuntime(db, os.environ["VAGO_LIVE_AGENT_USER_UUID"]).stream(
+                    chunk async for chunk in PlanningAgentGraph(db, os.environ["VAGO_LIVE_AGENT_USER_UUID"]).stream(
                         messages=[ChatMessage(role="user", content=question)],
                         use_personal_context=True, use_rag=True, conversation_uuid=None,
                     )
@@ -141,7 +141,7 @@ def test_live_follow_up_uses_retrieved_guide_content() -> None:
                 history = [ChatMessage(role=message.role, content=message.content) for message in saved[-4:-2]]
                 history.append(ChatMessage(role="user", content="我知道，但是我需要你具体提炼其中的旅游建议"))
                 chunks = [
-                    chunk async for chunk in PlanningGraphRuntime(db, os.environ["VAGO_LIVE_AGENT_USER_UUID"]).stream(
+                    chunk async for chunk in PlanningAgentGraph(db, os.environ["VAGO_LIVE_AGENT_USER_UUID"]).stream(
                         messages=history, use_personal_context=True, use_rag=True, conversation_uuid=None,
                     )
                 ]

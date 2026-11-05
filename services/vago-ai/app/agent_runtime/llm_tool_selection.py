@@ -6,7 +6,7 @@ from datetime import date
 
 from pydantic import BaseModel, Field
 
-from app.agent_runtime.selection import ToolCall, ToolSelectionPlan
+from app.agent_runtime.tool_selection import ToolCall, ToolSelectionPlan
 from app.services.llm import get_chat_llm
 
 
@@ -35,7 +35,8 @@ TOOL_GUIDANCE = """你只负责选择读取资料的方式，不回答用户，�
 知识库内容问题填写 knowledge_query 以搜索相关片段；询问知识库有多少、存了什么时调用 get_knowledge_source_summary。
 用户资料和旅行事实可以同时选择。不得把知识库检索当成结构化日程的唯一来源。
 当前进行中行程的日程或足迹，先选 get_current_active_trip，再以 $current_active_trip 调用后续工具。
-范围不明确且不能安全查询时填写 clarification，勿擅自改查当前行程。
+过去旅行或打卡的查询若没有指定行程或时间范围，填写 clarification 询问范围；不能将最近几条记录当作全部历史。
+其他范围不明确且不能安全查询的问题也填写 clarification，勿擅自改查当前行程。
 只选择授权范围内的工具；不得猜测用户数据或具体行程 UUID。
 只返回 JSON 对象：{"calls":[{"name":"工具名","arguments":{}}],"knowledge_query":null,"clarification":null}。"""
 

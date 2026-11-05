@@ -2,8 +2,8 @@
 
 import pytest
 
-from app.agent_runtime.semantic_selection import validate_selected_calls
-from app.agent_runtime.selection import ToolCall
+from app.agent_runtime.llm_tool_selection import validate_selected_calls
+from app.agent_runtime.tool_selection import ToolCall
 
 
 ALLOWED = frozenset({"get_current_active_trip", "get_trip_itinerary_by_date", "get_knowledge_source_summary"})

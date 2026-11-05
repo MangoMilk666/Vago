@@ -8,7 +8,7 @@ from fastapi.testclient import TestClient
 from app.api.v1 import api_v1_router
 from app.core.exceptions import register_exception_handlers
 from app.dependencies.auth import get_current_user_uuid
-from app.agent_runtime.runtime import AgentRuntimePreparation
+from app.agent_runtime.context_acquisition import AgentRuntimePreparation
 from app.models.schemas import ChatMessage, ChatRequest
 from app.routers import chat
 

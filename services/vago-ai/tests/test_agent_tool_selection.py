@@ -2,7 +2,7 @@
 
 from datetime import date
 
-from app.agent_runtime.selection import (
+from app.agent_runtime.tool_selection import (
     CURRENT_ACTIVE_TRIP_REFERENCE,
     CURRENT_DATE_REFERENCE,
     ToolSelectionPolicy,

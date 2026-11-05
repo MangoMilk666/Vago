@@ -1,4 +1,4 @@
-"""Phase 10.2.1 的只读 Think-Execute-Observe Runtime。"""
+"""按本轮已选择的领域工具读取个人旅行资料，并组装回答所需上下文。"""
 
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ from uuid import uuid4
 from sqlalchemy.orm import Session
 
 from app.agent_runtime.registry import AgentTool, ToolRegistry
-from app.agent_runtime.selection import (
+from app.agent_runtime.tool_selection import (
     CURRENT_ACTIVE_TRIP_REFERENCE,
     CURRENT_DATE_REFERENCE,
     ToolCall,
@@ -55,7 +55,7 @@ class AgentRuntimeProgress:
     event: dict[str, str]
 
 
-class AgentRuntime:
+class ContextAcquisition:
     """只读上下文协调器；写操作、审批与外部工具仍留待后续 Phase。"""
 
     def __init__(

@@ -158,6 +158,8 @@ clarification
 
 当前流式聊天先让 LLM 根据本轮问题和有限追问历史选择只读工具及知识检索词。Agent Runtime 验证授权、工具白名单、参数、当前行程依赖和读取次数，再执行领域读取；知识内容检索在同一张图中执行，结果作为资料交给回答节点。非流式旧入口仍使用原有调用链。LLM 不能直接读取数据库或绕过 Domain Service。
 
+当前代码按职责分布：`agent_runtime/graph.py` 的 `PlanningAgentGraph` 负责单轮编排；`llm_tool_selection.py` 让模型选择工具，`tool_selection.py` 保存调用计划和确定性规则；`context_acquisition.py` 的 `ContextAcquisition` 执行领域只读工具；`services/personal_knowledge_retrieval.py` 检索知识正文；`services/agent_response.py` 生成回答并推送 SSE。`routers/chat.py` 是 HTTP 入口，非流式请求仍直接使用回答服务。
+
 知识源概览用于回答资料数量、标题及索引状态；RAG 用于检索资料内容。选择器参考最近的用户与助手消息，处理“其中有哪些建议”等指代追问。检索命中时，资料正文片段与来源标题进入回答节点；回答应依据已读取内容提炼，不能声称没有读到正文。未检索、无相关命中、检索服务不可用分别记录，不能由其中任何一种状态推断用户没有上传资料。领域工具和 RAG 的实际执行结果共同进入本轮回答。
 
 | 用户目标示例 | 预期初始工具 |

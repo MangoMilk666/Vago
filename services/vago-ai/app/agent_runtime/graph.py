@@ -10,14 +10,15 @@ from uuid import uuid4
 from langgraph.graph import END, StateGraph
 from sqlalchemy.orm import Session
 
-from app.agent_runtime.runtime import AgentRuntime, AgentRuntimePreparation, AgentRuntimeProgress
-from app.agent_runtime.semantic_selection import select_semantically, validate_selected_calls
-from app.agent_runtime.selection import ToolSelectionPlan
+from app.agent_runtime.context_acquisition import ContextAcquisition, AgentRuntimePreparation, AgentRuntimeProgress
+from app.agent_runtime.llm_tool_selection import select_semantically, validate_selected_calls
+from app.agent_runtime.tool_selection import ToolSelectionPlan
 from app.agent_runtime.spec import AgentSpec, AgentSpecRegistry, planner_spec
 from app.models.schemas import ChatMessage
 from app.plan_proposals.schemas import ProposalCreateRequest
 from app.plan_proposals.service import create_proposal
-from app.services.rag_chain import retrieve_personal_knowledge, stream_agent_chat
+from app.services.personal_knowledge_retrieval import retrieve_personal_knowledge
+from app.services.agent_response import stream_agent_chat
 from app.config import settings
 
 logger = logging.getLogger(__name__)
@@ -88,7 +89,7 @@ def _structured_plan_candidate(plan: dict[str, Any], trace_id: str) -> ProposalC
     )
 
 
-class PlanningGraphRuntime:
+class PlanningAgentGraph:
     """组织并运行单轮 Agent 流程。
 
     类负责组装节点、决定节点之间的执行顺序，并把过程事件交给聊天接口。
@@ -99,7 +100,7 @@ class PlanningGraphRuntime:
         """保存当前用户和数据库会话，并核对 Agent 配置中的工具是否真实可用。"""
         self._db = db
         self._user_uuid = user_uuid
-        self._domain = AgentRuntime()
+        self._domain = ContextAcquisition()
         self._spec = spec or planner_spec(self._domain.registry)
         AgentSpecRegistry([self._spec], self._domain.registry)
 
@@ -153,11 +154,11 @@ class PlanningGraphRuntime:
             return {"plan": plan}
 
         async def prepare(state: PlanningState) -> dict[str, Any]:
-            """调用现有 AgentRuntime 读取已选中的个人资料。
+            """调用 ContextAcquisition 读取已选中的个人资料。
 
             读取过程中的进度立即发给客户端；最终准备结果交给回答节点。
             """
-            runtime = AgentRuntime(max_read_steps=self._spec.max_read_steps)
+            runtime = ContextAcquisition(max_read_steps=self._spec.max_read_steps)
             recent = tuple(message.content for message in state["messages"][:-1] if message.role == "user")[-3:]
             preparation: AgentRuntimePreparation | None = None
             async for update in runtime.stream_prepare(

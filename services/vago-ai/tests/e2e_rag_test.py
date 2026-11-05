@@ -64,7 +64,7 @@ sys.path.insert(0, str(PROJECT_ROOT))
 # ── 应用模块（在 sys.path 设置完成后导入）─────────────────────────────────────
 from app.models.schemas import ChatMessage, IngestRequest            # noqa: E402
 from app.services.indexer import index_article                       # noqa: E402
-from app.services.rag_chain import run_agent_chat, stream_agent_chat # noqa: E402
+from app.services.agent_response import run_agent_chat, stream_agent_chat # noqa: E402
 from app.services.vector_store import delete_article_chunks, init_collection  # noqa: E402
 
 # ─── 测试参数配置（按需修改）─────────────────────────────────────────────────
@@ -210,8 +210,8 @@ async def phase2_non_streaming() -> dict:
     以非流式方式调用 RAG Agent，等待完整回答后打印结果。
 
     关注日志中的关键信息：
-      - [rag_chain] Tool 调用 user=... query='...'  — Agent 决定检索时输出
-      - [rag_chain] 非流式调用 user=... input='...' — 入口日志
+      - [personal_knowledge_retrieval] Tool 调用 user=... query='...'  — Agent 决定检索时输出
+      - [agent_response] 非流式调用 user=... input='...' — 入口日志
 
     回答和来源引用以 print 形式输出，与 logger 格式区分。
 
