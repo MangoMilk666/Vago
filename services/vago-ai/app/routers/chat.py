@@ -17,6 +17,8 @@ from collections.abc import AsyncIterator
 
 from app.agent_runtime import ContextAcquisition, AgentRuntimePreparation, AgentRuntimeProgress
 from app.agent_runtime.graph import PlanningAgentGraph
+from app.agent_runtime.llm_tool_selection import select_semantically, validate_selected_calls
+from app.agent_runtime.context_acquisition import MAX_TOTAL_READ_STEPS
 from app.services.agent_response import run_agent_chat, stream_agent_chat
 from app.config import settings
 
@@ -66,7 +68,7 @@ async def chat(
         user_uuid, len(request.messages), request.use_rag,
     )
 
-    preparation = _prepare_agent_runtime(
+    preparation = await _prepare_agent_runtime(
         db, user_uuid, request.use_personal_context, request.use_rag, request.messages,
     )
     # 工具调用的请求参数集合？
@@ -230,60 +232,27 @@ async def chat_stream(
 
 # ─── 私有工具 ─────────────────────────────────────────────────────────────────
 
-def _prepare_agent_runtime(
+async def _prepare_agent_runtime(
     db: Session,
     user_uuid: str,
     use_personal_context: bool,
     use_rag: bool,
     messages: list[ChatMessage],
 ) -> AgentRuntimePreparation:
-    """准备只读 Agent Runtime；整体初始化失败时仍保留普通对话能力。"""
-    try:
-        return ContextAcquisition().prepare(
-            db, user_uuid,
-            use_personal_context=use_personal_context,
-            use_rag=use_rag,
-            prompt=messages[-1].content,
-            recent_user_messages=_recent_user_messages(messages),
-        )
-    except Exception as exc:
-        # 分支条件：Runtime 初始化异常时，不阻断现有 AI 对话链路。
-        logger.warning("[chat] Agent Runtime 初始化失败 user=%s error=%s", user_uuid, exc)
-        return AgentRuntimePreparation(trace_id="", personal_context=None, context_labels=[], events=[])
-
-
-async def _stream_agent_runtime(
-    db: Session,
-    user_uuid: str,
-    use_personal_context: bool,
-    use_rag: bool,
-    messages: list[ChatMessage],
-) -> AsyncIterator[AgentRuntimeProgress | AgentRuntimePreparation]:
-    """为 SSE 路由提供逐步 Runtime 事件；异常时回退为普通对话。"""
-    try:
-        async for update in ContextAcquisition().stream_prepare(
-            db,
-            user_uuid,
-            use_personal_context=use_personal_context,
-            use_rag=use_rag,
-            prompt=messages[-1].content,
-            recent_user_messages=_recent_user_messages(messages),
-        ):
-            yield update
-    except Exception as exc:
-        # 分支条件：Runtime 自身初始化失败时保留既有 LLM 对话可用性，并发送可见降级事件。
-        logger.warning("[chat] Agent Runtime 流式初始化失败 user=%s error=%s", user_uuid, exc)
-        yield AgentRuntimeProgress({"type": "agent.failed", "label": "旅行上下文暂时不可用，已切换为通用建议"})
-        yield AgentRuntimePreparation(trace_id="", personal_context=None, context_labels=[], events=[])
-
-
-def _recent_user_messages(messages: list[ChatMessage]) -> tuple[str, ...]:
-    """只取最近三条用户原话帮助理解类似于“那明天呢”这样的追问，避免把完整会话再次用于路由。"""
-    return tuple(
-        message.content
-        for message in messages[:-1]
-        if message.role == "user"
-    )[-3:]
+    """非流式入口也让模型选择工具，再执行同一套领域读取规则。"""
+    runtime = ContextAcquisition()
+    recent = tuple(f"{message.role}: {message.content[:500]}" for message in messages[:-1])[-4:]
+    plan = await select_semantically(
+        messages[-1].content, recent,
+        use_personal_context=use_personal_context, use_rag=use_rag,
+    )
+    validate_selected_calls(plan.tool_calls, runtime.registry.names, MAX_TOTAL_READ_STEPS)
+    return runtime.prepare(
+        db, user_uuid,
+        use_personal_context=use_personal_context,
+        use_rag=use_rag,
+        selection_plan=plan,
+    )
 
 
 def _parse_sse_event(chunk: str) -> dict | None:

@@ -4,8 +4,34 @@ import asyncio
 from datetime import date, timedelta
 from typing import Any
 
+import pytest
+
 from app.agent_runtime.registry import AgentTool, ToolRegistry
 from app.agent_runtime.context_acquisition import ContextAcquisition, AgentRuntimePreparation, AgentRuntimeProgress
+from app.agent_runtime.tool_selection import ToolCall, ToolSelectionPlan
+
+
+def _plan(*calls: ToolCall, clarification: str | None = None) -> ToolSelectionPlan:
+    """测试：明确指定待执行工具，以便检查领域读取本身的行为。"""
+    return ToolSelectionPlan("test", calls, False, clarification)
+
+
+def test_runtime_rejects_unapproved_domain_plan() -> None:
+    """测试：未授权时即使传入领域工具计划，也不能执行读取。"""
+    with pytest.raises(ValueError, match="未授权读取结构化旅行资料"):
+        ContextAcquisition().prepare(
+            None, "user-a", use_personal_context=False, use_rag=False,
+            selection_plan=_plan(ToolCall("get_current_active_trip")),
+        )
+
+
+def test_runtime_rejects_unapproved_knowledge_search() -> None:
+    """测试：个人知识检索关闭时不能把检索计划交给回答服务。"""
+    with pytest.raises(ValueError, match="未授权检索个人知识内容"):
+        ContextAcquisition().prepare(
+            None, "user-a", use_personal_context=True, use_rag=False,
+            selection_plan=ToolSelectionPlan("test", (), True, knowledge_query="德国攻略"),
+        )
 
 
 ALL_TOOL_NAMES = (
@@ -42,7 +68,7 @@ def test_runtime_respects_disabled_personal_context() -> None:
         "user-a",
         use_personal_context=False,
         use_rag=False,
-        prompt="看看我今天的行程",
+        selection_plan=_plan(),
     )
 
     assert preparation.personal_context is None
@@ -67,7 +93,7 @@ def test_runtime_continues_when_one_domain_tool_fails() -> None:
         "user-a",
         use_personal_context=True,
         use_rag=False,
-        prompt="我这次行程和旅行习惯应该怎么安排？",
+        selection_plan=_plan(ToolCall("get_current_active_trip"), ToolCall("get_user_preferences")),
     )
 
     assert any(event["type"] == "tool.failed" and event["tool"] == "get_current_active_trip" for event in preparation.events)
@@ -87,7 +113,7 @@ def test_runtime_streams_tool_events_in_execution_order() -> None:
                 "user-a",
                 use_personal_context=True,
                 use_rag=False,
-                prompt="我当前行程是什么？",
+                selection_plan=_plan(ToolCall("get_current_active_trip")),
             )
         ]
 
@@ -121,7 +147,7 @@ def test_runtime_skips_personal_tools_for_general_question() -> None:
         "user-a",
         use_personal_context=True,
         use_rag=True,
-        prompt="新加坡十月天气怎么样？",
+        selection_plan=_plan(),
     )
 
     assert calls == []
@@ -154,7 +180,11 @@ def test_runtime_reads_current_trip_before_by_trip_footprints() -> None:
         "user-a",
         use_personal_context=True,
         use_rag=False,
-        prompt="我当前行程的足迹和打卡记录怎么样？",
+        selection_plan=_plan(
+            ToolCall("get_current_active_trip"),
+            ToolCall("get_footprint_summary_by_trip", {"tripUuid": "$current_active_trip"}),
+            ToolCall("get_checkins_by_trip", {"tripUuid": "$current_active_trip", "limit": 3}),
+        ),
     )
 
     assert calls == [
@@ -181,8 +211,10 @@ def test_runtime_passes_tomorrow_to_itinerary_domain_service() -> None:
         "user-a",
         use_personal_context=True,
         use_rag=False,
-        prompt="那明天呢？",
-        recent_user_messages=("看看我今天的行程安排",),
+        selection_plan=_plan(
+            ToolCall("get_current_active_trip"),
+            ToolCall("get_trip_itinerary_by_date", {"tripUuid": "$current_active_trip", "date": (date.today() + timedelta(days=1)).isoformat()}),
+        ),
     )
 
     assert calls == [{"tripUuid": "trip-a", "date": (date.today() + timedelta(days=1)).isoformat()}]
@@ -219,7 +251,9 @@ def test_runtime_uses_scoped_historical_checkins_without_current_trip_fallback()
         "user-a",
         use_personal_context=True,
         use_rag=False,
-        prompt="我上周在东京打卡了哪里？",
+        selection_plan=_plan(ToolCall("get_checkins_by_date_range", {
+            "startDate": "2026-10-26", "endDate": "2026-11-01", "locationQuery": "东京", "limit": 20,
+        })),
     )
 
     assert calls and calls[0][0] == "get_checkins_by_date_range"
@@ -241,7 +275,7 @@ def test_runtime_marks_ambiguous_historical_checkin_as_clarification() -> None:
         "user-a",
         use_personal_context=True,
         use_rag=False,
-        prompt="我以前在哪里打卡过？",
+        selection_plan=_plan(clarification="请指定日期或行程，不得用当前行程代替历史范围。"),
     )
 
     assert preparation.personal_context is not None
@@ -271,7 +305,9 @@ def test_runtime_footprint_answer_context_does_not_supply_gps_coordinates() -> N
         "user-a",
         use_personal_context=True,
         use_rag=False,
-        prompt="我昨天去了哪里？",
+        selection_plan=_plan(ToolCall("get_footprints_by_date_range", {
+            "startDate": "2026-10-05", "endDate": "2026-10-05", "limit": 20,
+        })),
     )
 
     assert "滨海湾花园" in preparation.personal_context
@@ -306,7 +342,11 @@ def test_runtime_skips_by_trip_tools_without_an_active_trip() -> None:
         "user-a",
         use_personal_context=True,
         use_rag=False,
-        prompt="我当前行程的足迹和打卡记录怎么样？",
+        selection_plan=_plan(
+            ToolCall("get_current_active_trip"),
+            ToolCall("get_footprint_summary_by_trip", {"tripUuid": "$current_active_trip"}),
+            ToolCall("get_checkins_by_trip", {"tripUuid": "$current_active_trip", "limit": 3}),
+        ),
     )
 
     assert calls == ["get_current_active_trip"]
@@ -337,7 +377,13 @@ def test_runtime_continues_after_initial_budget_when_more_selected_facts_are_nee
         "user-a",
         use_personal_context=True,
         use_rag=False,
-        prompt="我当前日程、足迹、打卡和旅行历史是什么？",
+        selection_plan=_plan(
+            ToolCall("get_current_active_trip"),
+            ToolCall("get_footprint_summary_by_trip", {"tripUuid": "$current_active_trip"}),
+            ToolCall("get_checkins_by_trip", {"tripUuid": "$current_active_trip", "limit": 3}),
+            ToolCall("get_trip_itinerary_by_date", {"tripUuid": "$current_active_trip", "date": "$current_date"}),
+            ToolCall("get_recent_trips", {"limit": 3}),
+        ),
     )
 
     assert calls == [
@@ -375,7 +421,15 @@ def test_runtime_stops_after_total_read_budget() -> None:
         "user-a",
         use_personal_context=True,
         use_rag=False,
-        prompt="我当前日程、足迹、打卡、旅行历史、旅行习惯和旅行回忆是什么？",
+        selection_plan=_plan(
+            ToolCall("get_current_active_trip"),
+            ToolCall("get_footprint_summary_by_trip", {"tripUuid": "$current_active_trip"}),
+            ToolCall("get_checkins_by_trip", {"tripUuid": "$current_active_trip", "limit": 3}),
+            ToolCall("get_trip_itinerary_by_date", {"tripUuid": "$current_active_trip", "date": "$current_date"}),
+            ToolCall("get_recent_trips", {"limit": 3}),
+            ToolCall("get_user_preferences"),
+            ToolCall("get_travel_memories"),
+        ),
     )
 
     assert len(calls) == 6

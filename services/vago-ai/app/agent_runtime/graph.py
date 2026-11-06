@@ -159,13 +159,11 @@ class PlanningAgentGraph:
             读取过程中的进度立即发给客户端；最终准备结果交给回答节点。
             """
             runtime = ContextAcquisition(max_read_steps=self._spec.max_read_steps)
-            recent = tuple(message.content for message in state["messages"][:-1] if message.role == "user")[-3:]
             preparation: AgentRuntimePreparation | None = None
             async for update in runtime.stream_prepare(
                 self._db, self._user_uuid,
                 use_personal_context=state["use_personal_context"],
-                use_rag=state["use_rag"], prompt=state["prompt"],
-                recent_user_messages=recent, selection_plan=state["plan"],
+                use_rag=state["use_rag"], selection_plan=state["plan"],
             ):
                 # 如果工具产生公开进度，立即通过同一 SSE 流发送，不暴露原始 GPS 或工具参数。
                 if isinstance(update, AgentRuntimeProgress):

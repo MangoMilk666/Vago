@@ -18,7 +18,6 @@ from app.agent_runtime.tool_selection import (
     CURRENT_DATE_REFERENCE,
     ToolCall,
     ToolSelectionPlan,
-    ToolSelectionPolicy,
 )
 from app.footprints import service as footprint_service
 from app.knowledge import service as knowledge_service
@@ -61,7 +60,6 @@ class ContextAcquisition:
     def __init__(
         self,
         registry: ToolRegistry | None = None,
-        selection_policy: ToolSelectionPolicy | None = None,
         max_read_steps: int = MAX_TOTAL_READ_STEPS,
     ) -> None:
         self._registry = registry or ToolRegistry([
@@ -79,7 +77,6 @@ class ContextAcquisition:
             AgentTool("get_travel_memories", "正在读取旅行回忆摘要", _get_memories),
             AgentTool("get_knowledge_source_summary", "正在读取个人知识资料目录", _get_knowledge_source_summary),
         ])
-        self._selection_policy = selection_policy or ToolSelectionPolicy()
         self._max_read_steps = max_read_steps
 
     # property装饰器，函数伪装成属性
@@ -88,13 +85,6 @@ class ContextAcquisition:
         """供 Graph Runtime 校验 Agent 配置与已注册工具是否一致。"""
         return self._registry
 
-    def select_plan(
-        self, prompt: str, recent_user_messages: tuple[str, ...],
-        use_personal_context: bool, use_rag: bool,
-    ) -> ToolSelectionPlan:
-        """预先选出本轮只读工具，供 Graph 在执行前检查白名单。"""
-        return self._select_plan(prompt, recent_user_messages, use_personal_context, use_rag)
-
     def prepare(
         self,
         db: Session,
@@ -102,15 +92,13 @@ class ContextAcquisition:
         *,
         use_personal_context: bool,
         use_rag: bool,
-        prompt: str = "",
-        recent_user_messages: tuple[str, ...] = (),
-        selection_plan: ToolSelectionPlan | None = None,
+        selection_plan: ToolSelectionPlan,
     ) -> AgentRuntimePreparation:
         """执行有界的只读工具链，并组装本轮 Prompt Context。"""
+        _check_plan_authorization(selection_plan, use_personal_context, use_rag)
         trace_id = uuid4().hex
         events: list[dict[str, str]] = [_event("agent.started", "开始整理本轮旅行上下文", trace_id=trace_id)]
         state = _new_runtime_state()
-        selection_plan = selection_plan or self._select_plan(prompt, recent_user_messages, use_personal_context, use_rag)
 
         # 如果未授权或本轮问题无需个人事实，直接进入通用建议，空工具计划是正常结果。
         if not selection_plan.tool_calls:
@@ -160,14 +148,12 @@ class ContextAcquisition:
         *,
         use_personal_context: bool,
         use_rag: bool,
-        prompt: str = "",
-        recent_user_messages: tuple[str, ...] = (),
-        selection_plan: ToolSelectionPlan | None = None,
+        selection_plan: ToolSelectionPlan,
     ) -> AsyncIterator[AgentRuntimeProgress | AgentRuntimePreparation]:
         """边执行边发送 Runtime 事件，避免工具轨迹在客户端被压缩为同一帧。"""
+        _check_plan_authorization(selection_plan, use_personal_context, use_rag)
         trace_id = uuid4().hex
         state = _new_runtime_state()
-        selection_plan = selection_plan or self._select_plan(prompt, recent_user_messages, use_personal_context, use_rag)
         yield AgentRuntimeProgress(_event("agent.started", "开始整理本轮旅行上下文", trace_id=trace_id))
 
         # 如果未授权或本轮问题无需个人事实，直接进入通用 LLM 对话，不读取领域事实。
@@ -278,20 +264,16 @@ class ContextAcquisition:
             ))
         return events, True
 
-    def _select_plan(
-        self,
-        prompt: str,
-        recent_user_messages: tuple[str, ...],
-        use_personal_context: bool,
-        use_rag: bool,
-    ) -> ToolSelectionPlan:
-        """授权决定可读取范围，确定性 Policy 决定候选 ToolCall。"""
-        return self._selection_policy.select(
-            prompt,
-            recent_user_messages=recent_user_messages,
-            use_personal_context=use_personal_context,
-            use_rag=use_rag,
-        )
+def _check_plan_authorization(plan: ToolSelectionPlan, use_personal_context: bool, use_rag: bool) -> None:
+    """检查模型选择的工具是否处于用户本轮授权范围内。"""
+    # 如果用户没有授权结构化旅行资料，禁止执行相应领域工具。
+    if not use_personal_context and any(
+        call.name != "get_knowledge_source_summary" or not use_rag for call in plan.tool_calls
+    ):
+        raise ValueError("本轮未授权读取结构化旅行资料")
+    # 如果用户没有授权个人知识内容，禁止把检索能力传给回答服务。
+    if not use_rag and (plan.allow_rag_search or plan.knowledge_query):
+        raise ValueError("本轮未授权检索个人知识内容")
 
 
 def _no_tool_status(use_personal_context: bool, use_rag: bool) -> str:

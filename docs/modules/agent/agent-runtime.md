@@ -156,9 +156,9 @@ max_steps
 clarification
 ```
 
-当前流式聊天先让 LLM 根据本轮问题和有限追问历史选择只读工具及知识检索词。Agent Runtime 验证授权、工具白名单、参数、当前行程依赖和读取次数，再执行领域读取；知识内容检索在同一张图中执行，结果作为资料交给回答节点。非流式旧入口仍使用原有调用链。LLM 不能直接读取数据库或绕过 Domain Service。
+流式和非流式聊天均先让 LLM 根据本轮问题和有限追问历史选择只读工具及知识检索词。执行前验证授权、工具白名单、参数、当前行程依赖和读取次数，再读取领域资料；流式入口还会在同一张图中检索知识内容，结果作为资料交给回答节点。LLM 不能直接读取数据库或绕过 Domain Service。
 
-当前代码按职责分布：`agent_runtime/graph.py` 的 `PlanningAgentGraph` 负责单轮编排；`llm_tool_selection.py` 让模型选择工具，`tool_selection.py` 保存调用计划和确定性规则；`context_acquisition.py` 的 `ContextAcquisition` 执行领域只读工具；`services/personal_knowledge_retrieval.py` 检索知识正文；`services/agent_response.py` 生成回答并推送 SSE。`routers/chat.py` 是 HTTP 入口，非流式请求仍直接使用回答服务。
+当前代码按职责分布：`agent_runtime/graph.py` 的 `PlanningAgentGraph` 负责流式单轮编排；`llm_tool_selection.py` 为流式和非流式入口选择工具并校验参数，`tool_selection.py` 保存调用计划和工具参数引用；`context_acquisition.py` 的 `ContextAcquisition` 只执行传入的计划；`services/personal_knowledge_retrieval.py` 检索知识正文；`services/agent_response.py` 生成回答并推送 SSE。`routers/chat.py` 是 HTTP 入口。
 
 知识源概览用于回答资料数量、标题及索引状态；RAG 用于检索资料内容。选择器参考最近的用户与助手消息，处理“其中有哪些建议”等指代追问。检索命中时，资料正文片段与来源标题进入回答节点；回答应依据已读取内容提炼，不能声称没有读到正文。未检索、无相关命中、检索服务不可用分别记录，不能由其中任何一种状态推断用户没有上传资料。领域工具和 RAG 的实际执行结果共同进入本轮回答。
 
@@ -346,7 +346,7 @@ DONE
 **目标：** 让“无工具”成为正常结果，且仅在用户问题确实涉及个人旅行状态时读取对应领域。
 
 - Runtime 接收当前用户消息及最近少量必要会话上下文，而不是只接收授权开关。
-- 新增纯函数式 `ToolSelectionPolicy`，输入为 prompt、会话指代信息、授权范围与可用工具；输出为 `ToolSelectionPlan`。
+- 当前由模型根据 prompt、最近对话、授权范围与可用工具生成 `ToolSelectionPlan`；执行前校验工具白名单和参数。
 - 选择器首先处理明确意图：通用旅行知识、当前行程/日程、历史回顾、实时旅行进度、明确偏好、个人资料检索及需要澄清的问题。
 - SSE 只发送真实执行的 `tool.started / completed / failed`；没有调用工具时只能显示通用准备或完成状态，不能伪造读取轨迹。
 - 单元测试以“prompt → expected tools / no tool”为主，并覆盖关闭授权、跨账号与多轮指代。
