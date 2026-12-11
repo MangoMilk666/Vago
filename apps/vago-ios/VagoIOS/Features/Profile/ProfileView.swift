@@ -3,12 +3,16 @@ import SwiftUI
 struct ProfileView: View {
     // 个人页不保存用户副本，始终从共享 SessionStore 读取最新 profile。
     @EnvironmentObject private var session: SessionStore
+    @EnvironmentObject private var tracking: LocationTrackingStore
+    @EnvironmentObject private var sync: CloudSyncStore
+    @Environment(\.openURL) private var openURL
     @Environment(\.appTheme) private var theme
     @Environment(\.colorScheme) private var colorScheme
     @AppStorage("vago.appearance.theme") private var selectedTheme: AppTheme = .indigo
     @AppStorage("vago.appearance.mode") private var selectedAppearance: AppAppearance = .system
     @State private var isLoggingOut = false
     @State private var isLogoutConfirmationPresented = false
+    @State private var isUploadConfirmationPresented = false
 
     var body: some View {
         // List 采用系统分组列表样式，Section 用于形成账号信息与危险操作的视觉边界。
@@ -24,6 +28,37 @@ struct ProfileView: View {
                         }
                     }
                     .padding(.vertical, 6)
+                }
+                if let userUuid = session.profile?.uuid {
+                    Section {
+                        Toggle("持续记录足迹", isOn: Binding(
+                            get: { tracking.isContinuousRecordingEnabled },
+                            set: { tracking.setContinuousRecordingEnabled($0, userUuid: userUuid) }
+                        ))
+                        LabeledContent("当前模式", value: tracking.recordingMode.title)
+                        LabeledContent("定位权限", value: permissionText)
+                        Button("打开系统定位设置") {
+                            openURL(URL(string: UIApplication.openSettingsURLString)!)
+                        }
+                    } header: {
+                        Text("足迹")
+                    } footer: {
+                        Text(recordingModeDescription)
+                    }
+                    Section {
+                        Toggle("上传足迹到云端", isOn: Binding(
+                            get: { sync.isFootprintUploadEnabled },
+                            set: { isEnabled in
+                                if isEnabled {
+                                    isUploadConfirmationPresented = true
+                                } else {
+                                    sync.setFootprintUploadEnabled(false)
+                                }
+                            }
+                        ))
+                    } footer: {
+                        Text("关闭时，GPS 足迹和打卡只保存在本机，卸载 App 会一并删除，网页端、Agent 和旅行回忆也读取不到。关闭开关不会删除已经上传的足迹。")
+                    }
                 }
                 Section("外观") {
                     Picker("外观模式", selection: $selectedAppearance) {
@@ -52,11 +87,39 @@ struct ProfileView: View {
             .background(theme.background(for: colorScheme))
             .navigationTitle("我的")
         }
+        .alert("上传足迹到云端？", isPresented: $isUploadConfirmationPresented) {
+            Button("取消", role: .cancel) {}
+            Button("上传") { sync.setFootprintUploadEnabled(true) }
+        } message: {
+            Text("本机所有行程中尚未上传的 GPS 足迹和打卡都会上传到 Vago 服务端，之后的新足迹也会自动上传。")
+        }
         .alert("确认退出登录？", isPresented: $isLogoutConfirmationPresented) {
             Button("取消", role: .cancel) {}
             Button("退出登录", role: .destructive) { Task { await logout() } }
         } message: {
-            Text("你的数据将会被保留，退出后需重新登录 Vago。")
+            Text("你的数据将会被保留，足迹会停止记录。退出后需重新登录 Vago。")
+        }
+    }
+
+    private var recordingModeDescription: String {
+        switch tracking.recordingMode {
+        case .continuous:
+            "选定记录行程后自动记录，切换应用或锁屏后也会继续，直到关闭此开关或修改系统定位权限。持续定位会增加耗电。"
+        case .manual:
+            // 如果开关已打开但权限不足，说明为什么仍是手动记录。
+            tracking.isContinuousRecordingEnabled
+                ? "定位权限还不是“始终”，目前需要在地图页手动开始和停止。将权限改为“始终”后，会自动改为持续记录。"
+                : "在地图页手动开始和停止。打开此开关并将定位权限设为“始终”后，会改为持续记录。"
+        }
+    }
+
+    private var permissionText: String {
+        switch tracking.authorizationStatus {
+        case .authorizedAlways: "始终"
+        case .authorizedWhenInUse: "使用 App 期间"
+        case .denied, .restricted: "未允许"
+        case .notDetermined: "尚未选择"
+        @unknown default: "未知"
         }
     }
 

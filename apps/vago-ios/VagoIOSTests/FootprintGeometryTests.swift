@@ -33,7 +33,6 @@ final class FootprintGeometryTests: XCTestCase {
         let before = point("before", northMeters: 0, minute: 0, segment: "same")
         let drift = FootprintDisplayPoint(
             stableKey: "drift",
-            serverUuid: nil,
             tripUuid: "trip",
             latitude: 1,
             longitude: 0,
@@ -41,7 +40,6 @@ final class FootprintGeometryTests: XCTestCase {
             speedMps: 1,
             trackingSegmentUuid: "same",
             recordedAt: Date(timeIntervalSince1970: 60),
-            source: .remote,
             kind: .automaticGPS,
             locationName: nil,
             note: nil
@@ -97,56 +95,6 @@ final class FootprintGeometryTests: XCTestCase {
 
         XCTAssertEqual(segments.count, 1)
         XCTAssertEqual(segments[0].locations.map(\.stableKey), ["older", "middle", "newer"])
-    }
-
-    @MainActor
-    func testLocalPointRemainsVisibleUntilRemoteSnapshotTakesOver() throws {
-        let userUuid = "footprint-test-\(UUID().uuidString)"
-        let tripUuid = "trip-test"
-        let storageKey = "vago.location.pending.\(userUuid)"
-        let defaults = UserDefaults.standard
-        defer { defaults.removeObject(forKey: storageKey) }
-
-        let sample = PendingLocationSample(
-            tripUuid: tripUuid,
-            latitude: 1.3,
-            longitude: 103.8,
-            accuracyM: 8,
-            speedMps: 1,
-            trackingSegmentUuid: "segment-a",
-            recordedAt: Date(timeIntervalSince1970: 1_000)
-        )
-        defaults.set(try JSONEncoder().encode([sample]), forKey: storageKey)
-
-        let tracking = LocationTrackingStore()
-        tracking.prepare(tripUuid: tripUuid, userUuid: userUuid, session: SessionStore())
-        let repository = FootprintRepository()
-        repository.prepare(userUuid: userUuid, tripUuid: tripUuid, tracking: tracking)
-        XCTAssertEqual(repository.displayPoints.map(\.stableKey), [sample.id.uuidString.lowercased()])
-
-        repository.recordConfirmedSamples([sample], tracking: tracking)
-        defaults.set(try JSONEncoder().encode([PendingLocationSample]()), forKey: storageKey)
-        repository.refreshLocalSamples(from: tracking)
-        XCTAssertEqual(repository.displayPoints.count, 1)
-
-        let remote = TravelFootprint(
-            uuid: "server-footprint",
-            clientEventUuid: sample.id.uuidString.lowercased(),
-            tripUuid: tripUuid,
-            footprintType: .automaticGPS,
-            latitude: sample.latitude,
-            longitude: sample.longitude,
-            accuracyM: sample.accuracyM,
-            speedMps: sample.speedMps,
-            trackingSegmentUuid: sample.trackingSegmentUuid,
-            locationName: nil,
-            note: nil,
-            occurredAt: sample.recordedAt
-        )
-        repository.replaceRemoteFootprints([remote])
-
-        XCTAssertEqual(repository.displayPoints.count, 1)
-        XCTAssertEqual(repository.displayPoints.first?.source, .remote)
     }
 
     func testStreetLevelPointsRespectSpacingAndOverviewHidesThem() {
@@ -227,7 +175,6 @@ final class FootprintGeometryTests: XCTestCase {
     ) -> FootprintDisplayPoint {
         FootprintDisplayPoint(
             stableKey: key,
-            serverUuid: nil,
             tripUuid: "trip",
             latitude: northMeters / 111_320,
             longitude: eastMeters / 111_320,
@@ -235,7 +182,6 @@ final class FootprintGeometryTests: XCTestCase {
             speedMps: kind == .manualCheckin ? nil : speed,
             trackingSegmentUuid: segment,
             recordedAt: Date(timeIntervalSince1970: TimeInterval(minute * 60)),
-            source: .pending,
             kind: kind,
             locationName: nil,
             note: nil

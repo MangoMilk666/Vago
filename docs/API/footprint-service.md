@@ -11,7 +11,7 @@
 | POST | `/location-samples/sync` | 将一个 Trip 的 1–100 条待传 GPS 样本幂等同步 |
 | GET | `/trips/{tripUuid}/locations` | 兼容旧客户端的仅 GPS 列表 |
 
-同步请求含 `tripUuid` 与 `samples`。每条样本有稳定的 `clientUuid`、`latitude`、`longitude`、`recordedAt`，可选 `accuracyM`、`speedMps`、`trackingSegmentUuid`。响应分别返回 `acceptedCount`、`duplicateCount`、`skippedCount`；客户端应以成功响应为依据移除对应待传项。已结束 Trip 可补传先前离线记录的 GPS，不能新建手动打卡。
+同步请求含 `tripUuid` 与 `samples`。每条样本有稳定的 `clientUuid`、`latitude`、`longitude`、`recordedAt`，可选 `accuracyM`、`speedMps`、`trackingSegmentUuid`。响应分别返回 `acceptedCount`、`duplicateCount`、`skippedCount`；请求成功后，客户端取消这批点的待上传标记，本机记录继续保留。任何状态的自有 Trip 都可以上传 GPS 和手动打卡。iOS 只在用户打开“上传足迹到云端”后调用写入接口，所以服务端足迹可能少于手机上的足迹，客户端不能根据服务端列表删除本机记录。
 
 ## 足迹点位与打卡
 

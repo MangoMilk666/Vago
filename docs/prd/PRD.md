@@ -203,8 +203,8 @@ Travel Memory 不只是总结文章。它必须区分 confirmed facts、generate
 | --- | --- | --- |
 | User / Auth | JWT、用户隔离、资料与会话、明确旅行偏好 | 更完整的数据管理与可审视信号 |
 | Personal Travel Knowledge | KnowledgeSource、文本/`.md/.txt`、可选索引 | URL 与更多资料来源的受控导入 |
-| Plan / Trip / Itinerary | 核心 CRUD、计划转行程、生命周期和日程编辑 | 约束表达、受确认的 Agent action |
-| Footprint / Check-in | 前台采样、离线同步、统一足迹点位事实、iOS/Web 轨迹、历史行程浏览与打卡详情 | 视觉与性能验收、Fog 实验及旅行事实扩展 |
+| Plan / Trip / Itinerary | 核心 CRUD、计划转行程、生命周期和日程编辑；行程与日程可在 Web 和 iOS 编辑，iOS 可离线使用 | 约束表达、受确认的 Agent action |
+| Footprint / Check-in | “始终”权限下持续记录、默认只存手机、用户可选上传、统一足迹点位事实、iOS/Web 轨迹、历史行程浏览与打卡详情 | 视觉与性能验收、Fog 实验及旅行事实扩展 |
 | Photos / Notes | 未开发 | 绑定 Trip / Day / Spot / Check-in，二进制走对象存储 |
 | Travel Memory | 已结束行程事实快照与可编辑叙事基础 | grounded summary、timeline、highlights 与长期学习闭环 |
 | Preferences | 明确旅行偏好与用户设置基础 | learned signals 的来源、审视与确认边界 |
@@ -213,7 +213,17 @@ Travel Memory 不只是总结文章。它必须区分 confirmed facts、generate
 
 GPS 与 Check-in 是统一的 Travel Footprints，通过类型区分自动采样与用户主动打卡；未来照片和用户笔记也会成为旅行事实。它们是 Agent 理解旅行进度的重要输入，但原始事实不可被 AI 覆盖。地图路线、探索区域、Memory summary 与偏好信号均是基于事实的派生结果，应保留来源与不确定性边界。
 
-### 6.2 Travel Memory 要求
+### 6.2 数据保存位置
+
+出于隐私考虑，足迹以手机本机保存为主，云端为辅：
+
+- GPS 足迹和打卡默认只保存在手机上，由用户自行选择是否上传；每条足迹必须归属于一份本机行程。
+- 用户把定位权限设为“始终”后，iOS 默认持续记录，直到用户在系统设置或 App 内关闭。
+- 行程和每日日程可在 Web 与 iOS 创建、编辑；Web 的修改在 iOS 联网后自动拉取并保存到本机。
+- 旅行回忆、旅行偏好、Agent 对话、个人资料和 Web 其他功能通过服务端使用。没有上传的足迹不会出现在这些功能中。
+- 删除云端数据与导出本机数据尚未实现，留待后续设计。
+
+### 6.3 Travel Memory 要求
 
 - 以 itinerary、GPS、打卡、照片 metadata、用户笔记、时间与统计等真实旅行事实为输入。
 - 不生成用户未到访地点或未发生事件。
@@ -234,9 +244,9 @@ External Tools 是未来补足现实世界临时信息的能力边界。候选�
 
 | 类型 | 要求 |
 | --- | --- |
-| Privacy | 位置、知识、照片和回忆按用户隔离；分享时需额外设计坐标脱敏与可见性 |
+| Privacy | 足迹默认只存手机，上传由用户选择；位置、知识、照片和回忆按用户隔离；分享时需额外设计坐标脱敏与可见性 |
 | Security | JWT、当前用户归属校验、关键写操作确认、删除权与审计边界 |
-| Reliability | AI/外部信息不可用时明确降级；GPS 可离线缓存并按幂等键重试 |
+| Reliability | AI/外部信息不可用时明确降级；行程、日程和足迹可离线使用，重复上传不产生重复数据 |
 | Explainability | Agent 应说明关键约束、使用的资料或信息不可用原因，不伪造观察结果 |
 | Maintainability | FastAPI Modular Monolith；domain service、domain tool、Agent Runtime 与存储边界清晰 |
 | Testability | 领域归属、事实 grounding、工具调用、审批边界、失败回退与重规划应可单独测试 |

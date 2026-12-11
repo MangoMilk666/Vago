@@ -58,33 +58,36 @@ React Web (Vite :5173)                   SwiftUI iOS (iOS 17+)
 
 | 数据域 | 主要存储 | 当前边界 |
 | --- | --- | --- |
-| 用户、Plan、Trip、Itinerary | MySQL | 结构化旅行事实；已结束 Trip 只读 |
+| 用户、Plan | MySQL | 只通过服务端读写 |
+| Trip、Itinerary | MySQL + iOS SwiftData（`LocalTripStore`） | Web 和 iOS 都能创建、编辑；iOS 先存本机，联网后自动双向同步，同一内容两边都改过时保留修改时间较晚的一份；已结束 Trip 的资料只读 |
 | KnowledgeSource | MySQL + local storage abstraction | MySQL 保存元数据/文本/状态，原始文件由存储抽象保存 |
 | 语义向量 | Qdrant | 仅服务于非结构化个人知识的可选 semantic retrieval |
-| GPS 与 Check-in | MySQL `travel_footprints` | 以 `footprint_type` 区分自动 GPS 和手动打卡；服务端按认证用户与客户端事件键处理归属和幂等 |
+| GPS 与 Check-in（主数据） | iOS SwiftData（`LocalFootprintStore`） | 按账号隔离，每条都绑定一份本机行程；默认只存在手机上，服务端返回的内容只能补充或更新，不能删除本机记录 |
+| GPS 与 Check-in（云端副本） | MySQL `travel_footprints` | 只在用户打开“上传足迹到云端”后写入；以 `footprint_type` 区分自动 GPS 和手动打卡，服务端校验归属，并用客户端事件键避免重复写入 |
 | Travel Memory 与明确偏好 | MySQL | 回忆事实快照与用户叙事分离；推断信号不能覆盖明确偏好 |
-| iOS 待传足迹 | UserDefaults | 短期、按用户隔离的 pending 队列，不是历史数据库 |
+| iOS 设置 | UserDefaults | 按账号保存上传开关、持续记录开关和记录行程，不保存足迹坐标 |
 | 会话、限流 | Redis + iOS Keychain | Token 不存入 UserDefaults |
 
 `KnowledgeSource` 与 Qdrant 解耦：资料的创建、读取、更新和删除不依赖向量库。RAG 不可用时，资料 CRUD 仍可工作；索引能力以明确状态和错误降级。
 
 ### 2.3 当前 Travel Footprint 数据流
 
-```text
-Core Location（仅用户明确开始、前台）
-        ↓
-LocationTrackingStore → 本地 pending 队列 → 100 条/批幂等同步
-                                                   ↓
-                                                FastAPI
-                                                   ↓
-                                      MySQL travel_footprints
-                                                   ↓
-                              MapKit 合并本地与远端足迹点位后渲染
-
-一次手动打卡 → FastAPI 统一足迹接口 → travel_footprints → MapKit 标记与可信段内轨迹顶点
+```mermaid
+flowchart TD
+    A["Core Location"] --> B["LocationTrackingStore"]
+    C["手动打卡"] --> D["LocalFootprintStore<br/>本机数据库"]
+    B --> D
+    D --> E["MapKit 地图"]
+    D -- "用户打开上传后，GPS 每批最多 100 条" --> F["CloudSyncStore"]
+    F --> G["FastAPI → MySQL travel_footprints"]
+    G -- "补充本机没有的足迹" --> F
+    F --> D
+    G --> H["Web 地图、旅行回忆、Agent"]
 ```
 
-GPS 与打卡当前统一保存为 **Travel Footprints**；未来照片/笔记也会成为旅行事实来源。它们可成为 Personal Travel Context 的 grounded 输入，但 AI 不应写回或覆盖原始事实。Web 已可按行程浏览足迹；iOS 负责前台采集、同步与地图显示，并不承载 Agent Runtime。
+GPS 与打卡当前统一保存为 **Travel Footprints**；未来照片/笔记也会成为旅行事实来源。它们可成为 Personal Travel Context 的 grounded 输入，但 AI 不应写回或覆盖原始事实。Web 地图、旅行回忆和 Agent 只能读取已上传的足迹；用户没有打开上传时，这些功能看不到手机上的足迹。iOS 负责采集、本机保存、可选上传与地图显示，并不承载 Agent Runtime。
+
+旅行回忆、旅行偏好、Agent 对话和个人资料仍只通过服务端读写。删除云端数据和导出本机数据尚未实现：关闭上传开关不会删除已上传的足迹，卸载 App 会删除只存在本机的足迹。
 
 ## 3. Personal Travel Context
 

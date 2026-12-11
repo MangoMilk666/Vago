@@ -2,65 +2,128 @@ import Foundation
 import XCTest
 @testable import VagoIOS
 
+@MainActor
 final class LocalFootprintStoreTests: XCTestCase {
-    @MainActor
-    func testCachedFootprintsSurviveStoreRecreationAndRemainUserIsolated() throws {
+    private let user = "user-a"
+    private let trip = "trip-a"
+
+    /// 测试：重新打开数据库后足迹仍在，并且只对所属账号可见。
+    func testFootprintsSurviveReopenAndRemainUserIsolated() throws {
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("vago-footprints-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let databaseURL = directory.appendingPathComponent("footprints.store")
-        let footprint = makeFootprint()
+        let footprint = checkin()
 
         var firstStore: LocalFootprintStore? = LocalFootprintStore(storeURL: databaseURL)
-        firstStore?.upsert(footprint, userUuid: "user-a", isPendingUpload: true)
+        firstStore?.saveLocal([footprint], userUuid: user)
         XCTAssertNil(firstStore?.persistenceError)
         firstStore = nil
 
         var restoredStore: LocalFootprintStore? = LocalFootprintStore(storeURL: databaseURL)
-        let restored = try XCTUnwrap(restoredStore?.footprints(userUuid: "user-a", tripUuid: "trip-a").first)
+        let restored = try XCTUnwrap(restoredStore?.footprints(userUuid: user, tripUuid: trip).first)
         XCTAssertEqual(restored.footprint.clientEventUuid, footprint.clientEventUuid)
         XCTAssertTrue(restored.isPendingUpload)
-        XCTAssertTrue(restoredStore?.footprints(userUuid: "user-b", tripUuid: "trip-a").isEmpty == true)
-
-        restoredStore?.upsert(footprint, userUuid: "user-a", isPendingUpload: false)
-        let confirmed = try XCTUnwrap(restoredStore?.footprints(userUuid: "user-a", tripUuid: "trip-a").first)
-        XCTAssertFalse(confirmed.isPendingUpload)
-        XCTAssertEqual(confirmed.footprint.locationName, "离线打卡")
+        XCTAssertEqual(restoredStore?.hasFootprints(userUuid: "user-b", tripUuid: trip), false)
         restoredStore = nil
         try FileManager.default.removeItem(at: directory)
     }
 
-    @MainActor
-    func testSnapshotRefreshKeepsPendingCheckinAndReplacesSyncedHistory() throws {
+    /// 测试：服务端没有返回某条足迹时，本机记录不会被删除。
+    func testRemoteSnapshotNeverDeletesLocalFootprints() {
         let store = LocalFootprintStore(inMemory: true)
-        let synced = makeFootprint(event: "synced-event", name: "旧地点")
-        let pending = makeFootprint(event: UUID().uuidString, name: "待同步")
-        store.upsert(synced, userUuid: "user-a", isPendingUpload: false)
-        store.upsert(pending, userUuid: "user-a", isPendingUpload: true)
+        let uploaded = checkin(name: "已上传")
+        store.saveLocal([uploaded], userUuid: user)
+        store.markUploaded(store.pendingUploads(userUuid: user))
 
-        let refreshed = makeFootprint(event: "synced-event", name: "更新地点")
-        store.replaceSnapshot([refreshed], userUuid: "user-a", tripUuid: "trip-a")
+        store.mergeRemote([], userUuid: user, tripUuid: trip)
 
-        let records = store.footprints(userUuid: "user-a", tripUuid: "trip-a")
-        XCTAssertEqual(records.count, 2)
-        XCTAssertEqual(records.first(where: { $0.clientEventUuid == "synced-event" })?.footprint.locationName, "更新地点")
-        XCTAssertTrue(records.first(where: { $0.clientEventUuid == pending.clientEventUuid })?.isPendingUpload == true)
+        XCTAssertEqual(store.footprints(userUuid: user, tripUuid: trip).map(\.locationName), ["已上传"])
+        XCTAssertEqual(store.pendingCount(userUuid: user), 0)
     }
 
-    private func makeFootprint(event: String = UUID().uuidString, name: String = "离线打卡") -> TravelFootprint {
+    /// 测试：服务端足迹补充到本机，大小写不同的编号视为同一条，更新后的文字也会写入。
+    func testRemoteFootprintsAreAddedOnceAndUpdated() {
+        let store = LocalFootprintStore(inMemory: true)
+        let local = checkin(name: "旧名称")
+        store.saveLocal([local], userUuid: user)
+        let uppercase = remote(of: local, name: "旧名称", event: local.clientEventUuid.uppercased())
+        let other = remote(of: checkin(), name: "换手机前的打卡")
+        store.mergeRemote([uppercase, other], userUuid: user, tripUuid: trip)
+        XCTAssertEqual(store.pendingCount(userUuid: user), 0)
+
+        store.mergeRemote([remote(of: local, name: "新名称"), other], userUuid: user, tripUuid: trip)
+
+        let names = store.footprints(userUuid: user, tripUuid: trip).compactMap(\.locationName)
+        XCTAssertEqual(Set(names), ["新名称", "换手机前的打卡"])
+        XCTAssertEqual(names.count, 2)
+    }
+
+    /// 测试：上传过的打卡在本机修改后，服务端旧内容不会覆盖它，并保留服务端编号供更新时使用。
+    func testLocalCheckinEditIsKeptUntilUploaded() throws {
+        let store = LocalFootprintStore(inMemory: true)
+        let original = remote(of: checkin(), name: "旧名称")
+        store.mergeRemote([original], userUuid: user, tripUuid: trip)
+
+        store.updateCheckin(key: original.clientEventUuid, userUuid: user, locationName: "新名称", note: nil)
+        store.mergeRemote([original], userUuid: user, tripUuid: trip)
+
+        let edited = try XCTUnwrap(store.pendingUploads(userUuid: user).first)
+        XCTAssertEqual(edited.locationName, "新名称")
+        XCTAssertEqual(edited.serverUuid, original.uuid)
+
+        store.mergeRemote([remote(of: original, name: "新名称", note: "")], userUuid: user, tripUuid: trip)
+        XCTAssertEqual(store.pendingCount(userUuid: user), 0)
+    }
+
+    /// 测试：旧版本存在 UserDefaults 的待传 GPS 点移入数据库，原数据随后清除。
+    func testLegacyPendingSamplesAreImported() throws {
+        let suite = "vago-legacy-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let key = "vago.location.pending.\(user)"
+        let sample = PendingLocationSample(
+            clientUuid: UUID(), tripUuid: trip, latitude: 1.3, longitude: 103.8,
+            accuracyM: 8, speedMps: 1, trackingSegmentUuid: "segment-a", recordedAt: Date(timeIntervalSince1970: 1_000)
+        )
+        defaults.set(try JSONEncoder().encode([sample]), forKey: key)
+        let store = LocalFootprintStore(inMemory: true)
+
+        store.importLegacySamples(userUuid: user, defaults: defaults)
+
+        let record = try XCTUnwrap(store.pendingUploads(userUuid: user).first)
+        XCTAssertEqual(record.clientEventUuid, sample.clientUuid.uuidString.lowercased())
+        XCTAssertEqual(LocationSampleUpload(footprint: record.footprint).clientUuid, sample.clientUuid.uuidString)
+        XCTAssertNil(defaults.data(forKey: key))
+    }
+
+    /// 测试：地图直接读取本机足迹，并按时间排列。
+    func testRepositoryShowsLocalFootprintsInOrder() {
+        let store = LocalFootprintStore(inMemory: true)
+        store.saveLocal([checkin(name: "后", second: 200), checkin(name: "先", second: 100)], userUuid: user)
+        let repository = FootprintRepository(store: store)
+
+        repository.show(userUuid: user, tripUuid: trip)
+
+        XCTAssertEqual(repository.displayPoints.map(\.locationName), ["先", "后"])
+    }
+
+    private func checkin(name: String = "离线打卡", second: TimeInterval = 1_000) -> TravelFootprint {
+        .local(
+            tripUuid: trip, kind: .manualCheckin, latitude: 1.3, longitude: 103.8,
+            trackingSegmentUuid: "segment-a", locationName: name, occurredAt: Date(timeIntervalSince1970: second)
+        )
+    }
+
+    private func remote(
+        of footprint: TravelFootprint, name: String, note: String? = nil, event: String? = nil
+    ) -> TravelFootprint {
         TravelFootprint(
-            uuid: event,
-            clientEventUuid: event,
-            tripUuid: "trip-a",
-            footprintType: .manualCheckin,
-            latitude: 1.3,
-            longitude: 103.8,
-            accuracyM: nil,
-            speedMps: nil,
-            trackingSegmentUuid: "segment-a",
-            locationName: name,
-            note: "本地保存",
-            occurredAt: Date(timeIntervalSince1970: 1_000)
+            uuid: "server-\(footprint.clientEventUuid)", clientEventUuid: event ?? footprint.clientEventUuid,
+            tripUuid: footprint.tripUuid, footprintType: footprint.footprintType,
+            latitude: footprint.latitude, longitude: footprint.longitude, accuracyM: nil, speedMps: nil,
+            trackingSegmentUuid: footprint.trackingSegmentUuid, locationName: name, note: note,
+            occurredAt: footprint.occurredAt
         )
     }
 }

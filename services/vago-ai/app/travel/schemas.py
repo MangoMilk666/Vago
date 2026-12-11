@@ -9,6 +9,8 @@ from pydantic import BaseModel, ConfigDict, Field
 class TripCreateRequest(BaseModel):
     """创建正式行程请求。"""
 
+    # 客户端离线创建行程时自行生成的编号；未传时由服务端生成。重复提交同一编号不会创建第二份行程。
+    uuid: str | None = Field(default=None, pattern=r"^[0-9a-f]{32}$")
     # 行程标题。
     title: str = Field(min_length=1, max_length=100)
     # 行程目的地。
@@ -229,5 +231,18 @@ class ItineraryDayResponse(BaseModel):
     notes: str | None = None
     # 当日景点/活动列表。
     spots: list[ItinerarySpotResponse] = Field(default_factory=list)
+    # 最近更新时间，供客户端判断本机修改和服务端内容哪个更新。
+    updated_at: datetime = Field(alias="updatedAt")
 
     model_config = ConfigDict(populate_by_name=True, from_attributes=True)
+
+
+class TripDaysResponse(BaseModel):
+    """一份正式行程及其全部每日安排。"""
+
+    # 行程业务 UUID。
+    trip_uuid: str = Field(alias="tripUuid")
+    # 按日期排列的每日安排。
+    days: list[ItineraryDayResponse]
+
+    model_config = ConfigDict(populate_by_name=True)

@@ -2,17 +2,14 @@ import SwiftUI
 
 /// 行程 Tab 展示用户自己的正式行程，并管理独立于状态的唯一前台足迹记录目标。
 struct CurrentTripView: View {
-    @EnvironmentObject private var session: SessionStore
     @EnvironmentObject private var tripContext: TripContextStore
+    @EnvironmentObject private var sync: CloudSyncStore
     @Environment(\.appTheme) private var theme
     @Environment(\.colorScheme) private var colorScheme
-    @State private var isLoading = true
-    @State private var errorMessage = ""
     @State private var createError = ""
     @State private var isCreatorPresented = false
-    @State private var isCreating = false
-    @State private var loadedUserUuid: String?
-    private let client = APIClient()
+
+    private var errorMessage: String? { tripContext.storageError ?? sync.tripError }
 
     private var inProgressTrips: [Trip] { tripContext.trips.filter { $0.status == TripStatus.inProgress.rawValue } }
     private var notStartedTrips: [Trip] { tripContext.trips.filter { $0.status == TripStatus.notStarted.rawValue } }
@@ -21,21 +18,26 @@ struct CurrentTripView: View {
     var body: some View {
         NavigationStack {
             Group {
-                if isLoading && tripContext.trips.isEmpty {
+                if tripContext.trips.isEmpty && sync.isSyncing {
                     ProgressView("正在读取行程")
-                } else if tripContext.trips.isEmpty && !errorMessage.isEmpty {
+                } else if tripContext.trips.isEmpty, let errorMessage {
                     ContentUnavailableView {
                         Label("暂时无法读取行程", systemImage: "wifi.slash")
                     } description: {
-                        Text(errorMessage)
+                        Text("\(errorMessage)\n没有网络时也可以点右上角加号创建行程，联网后自动上传。")
                     } actions: {
-                        Button("重新读取") { Task { await refresh() } }
+                        Button("重新读取") { Task { await sync.sync() } }
                             .buttonStyle(.borderedProminent)
                     }
                 } else if tripContext.trips.isEmpty {
                     ContentUnavailableView("暂无正式行程", systemImage: "suitcase", description: Text("创建或转换一份计划后，行程会在这里出现。"))
                 } else {
                     List {
+                        if let errorMessage {
+                            Text("同步未完成：\(errorMessage)")
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                        }
                         tripSection("进行中", trips: inProgressTrips)
                         tripSection("未开始", trips: notStartedTrips)
                         tripSection("已结束", trips: endedTrips)
@@ -53,16 +55,13 @@ struct CurrentTripView: View {
                         .accessibilityLabel("新增行程")
                 }
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button { Task { await refresh() } } label: { Image(systemName: "arrow.clockwise") }
+                    Button { Task { await sync.sync() } } label: { Image(systemName: "arrow.clockwise") }
+                        .disabled(sync.isSyncing)
                         .accessibilityLabel("刷新行程列表")
                 }
             }
-            // task(id:) 仅在账号变化时触发，避免每次 Tab 重绘都重复请求 travel/trips。
-            .task(id: session.profile?.uuid) { await loadInitially() }
             .sheet(isPresented: $isCreatorPresented) {
-                TripCreatorSheet(isSaving: isCreating, errorMessage: $createError) { request in
-                    Task { await createTrip(request) }
-                }
+                TripFormSheet(trip: nil, errorMessage: $createError, save: createTrip)
                 .presentationDetents([.medium])
                 .presentationDragIndicator(.visible)
             }
@@ -85,48 +84,13 @@ struct CurrentTripView: View {
         }
     }
 
-    private func load() async {
-        isLoading = true
-        defer { isLoading = false }
-        if let userUuid = session.profile?.uuid {
-            tripContext.restoreCachedTrips(for: userUuid)
-            // 本地行程可直接显示，网络同步继续执行。
-            if !tripContext.trips.isEmpty { isLoading = false }
-        }
+    /// 新行程先保存在本机，没有网络也能创建；不会自动改变足迹记录行程。
+    private func createTrip(_ form: TripForm) {
         do {
-            let trips: [Trip] = try await client.request(path: "travel/trips", tokenProvider: session, timeoutInterval: 5)
-            guard let userUuid = session.profile?.uuid else { return }
-            tripContext.replaceTrips(trips, for: userUuid)
-        } catch {
-            if tripContext.trips.isEmpty { errorMessage = error.localizedDescription }
-        }
-    }
-
-    private func loadInitially() async {
-        guard let userUuid = session.profile?.uuid, loadedUserUuid != userUuid else { return }
-        loadedUserUuid = userUuid
-        await load()
-    }
-
-    private func refresh() async {
-        errorMessage = ""
-        await load()
-    }
-
-    private func createTrip(_ request: TripCreateRequest) async {
-        isCreating = true
-        createError = ""
-        defer { isCreating = false }
-        do {
-            let created: Trip = try await client.request(
-                path: "travel/trips",
-                method: "POST",
-                body: request,
-                tokenProvider: session
+            try tripContext.createTrip(
+                title: form.title, destination: form.destination, startDate: form.startDate, endDate: form.endDate
             )
-            guard let userUuid = session.profile?.uuid else { return }
-            // 新增行程只更新列表，不会自动开始定位或覆盖当前正在进行的行程。
-            tripContext.upsert(created, for: userUuid)
+            createError = ""
             isCreatorPresented = false
         } catch {
             // 创建失败时保留表单和输入内容，由 Sheet 在原位置展示具体错误。
@@ -153,7 +117,7 @@ private struct TripRow: View {
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
             }
-            Text("\(trip.startDate.formatted(date: .abbreviated, time: .omitted)) - \(trip.endDate.formatted(date: .abbreviated, time: .omitted))")
+            Text("\(CalendarDay.displayText(trip.startDate)) - \(CalendarDay.displayText(trip.endDate))")
                 .font(.footnote)
                 .foregroundStyle(.secondary)
         }
@@ -170,24 +134,22 @@ private struct TripRow: View {
     }
 }
 
-/// 行程详情保留服务端的可编辑/只读边界，并提供这份行程对应的只读地图入口。
+/// 行程详情：内容读写都在本机，已结束的行程只能查看或改回未结束。
 private struct TripDetailView: View {
     let initialTrip: Trip
-    @EnvironmentObject private var session: SessionStore
     @EnvironmentObject private var tripContext: TripContextStore
-    @State private var trip: Trip
     @State private var days: [ItineraryDay] = []
-    @State private var isLoadingDays = true
-    @State private var isSaving = false
     @State private var dayError = ""
     @State private var actionError = ""
+    @State private var editorError = ""
     @State private var isEditorPresented = false
-    private let client = APIClient()
 
     init(trip: Trip) {
         initialTrip = trip
-        _trip = State(initialValue: trip)
     }
+
+    // 始终显示最新内容，包括停留在本页期间从网页端拉取到的修改。
+    private var trip: Trip { tripContext.trips.first { $0.uuid == initialTrip.uuid } ?? initialTrip }
 
     private var canEdit: Bool { trip.status != TripStatus.ended.rawValue }
 
@@ -196,18 +158,22 @@ private struct TripDetailView: View {
             Section("行程信息") {
                 LabeledContent("目的地", value: trip.destination?.isEmpty == false ? trip.destination! : "未设置")
                 LabeledContent("日期") {
-                    Text("\(trip.startDate.formatted(date: .abbreviated, time: .omitted)) - \(trip.endDate.formatted(date: .abbreviated, time: .omitted))")
+                    Text("\(CalendarDay.displayText(trip.startDate)) - \(CalendarDay.displayText(trip.endDate))")
                         .multilineTextAlignment(.trailing)
                 }
                 Picker("状态", selection: Binding(
                     get: { TripStatus(rawValue: trip.status) ?? .notStarted },
-                    set: { selectedStatus in Task { await updateTripStatus(selectedStatus) } }
+                    set: { updateStatus($0) }
                 )) {
                     ForEach(TripStatus.allCases, id: \.rawValue) { status in
                         Text(status.title).tag(status)
                     }
                 }
-                .disabled(isSaving)
+                if tripContext.removedOnServerUuids.contains(trip.uuid) {
+                    Text("这份行程已在网页端删除。因为本机还有它的足迹，所以继续保留，之后的修改不会上传。")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
             }
 
             Section("旅行记录") {
@@ -216,34 +182,33 @@ private struct TripDetailView: View {
                 } label: {
                     Label("查看点位与轨迹", systemImage: "map")
                 }
-                Text("地图仅用于浏览这份行程的已同步足迹点位，不会改变当前正在记录的行程。")
+                Text("地图仅用于浏览这份行程的足迹，不会改变当前正在记录的行程。")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
             }
 
             Section("足迹记录") {
                 Button(tripContext.recordingTrip?.uuid == trip.uuid ? "当前足迹记录行程" : "设为足迹记录行程") {
-                    guard let userUuid = session.profile?.uuid else { return }
-                    tripContext.selectRecordingTrip(trip, for: userUuid)
+                    tripContext.selectRecordingTrip(trip)
                 }
-                .disabled(isSaving || tripContext.recordingTrip?.uuid == trip.uuid)
-                Text("行程状态与足迹记录目标相互独立。前台实时 GPS 和手动打卡只会写入当前选定的这一段行程。")
+                .disabled(tripContext.recordingTrip?.uuid == trip.uuid)
+                Text("GPS 足迹和手动打卡只会写入当前选定的这一份行程，与行程状态无关。定位权限为“始终”时，选定后会自动持续记录。")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
             }
 
             Section("每日安排") {
-                if isLoadingDays {
-                    ProgressView()
-                } else if !dayError.isEmpty {
-                    ContentUnavailableView("暂时无法读取日程", systemImage: "exclamationmark.icloud", description: Text(dayError))
-                } else if days.isEmpty {
-                    Text("暂未安排日程").foregroundStyle(.secondary)
+                if !dayError.isEmpty {
+                    ContentUnavailableView("暂时无法读取日程", systemImage: "exclamationmark.triangle", description: Text(dayError))
                 } else {
                     ForEach(days) { day in
-                        NavigationLink { ItineraryDayView(day: day) } label: {
+                        NavigationLink {
+                            ItineraryDayView(day: day, canEdit: canEdit) { edited in
+                                try tripContext.saveDay(edited, tripUuid: trip.uuid)
+                            }
+                        } label: {
                             VStack(alignment: .leading) {
-                                Text("第 \(day.dayIndex) 天 · \(day.dayDate.formatted(date: .abbreviated, time: .omitted))")
+                                Text("第 \(day.dayIndex) 天 · \(CalendarDay.displayText(day.dayDate))")
                                 Text(day.spots.map(\.name).joined(separator: " · ").isEmpty ? "暂未安排地点" : day.spots.map(\.name).joined(separator: " · "))
                                     .font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
                             }
@@ -262,11 +227,9 @@ private struct TripDetailView: View {
                 }
             }
         }
-        .task(id: initialTrip.uuid) { await loadDays() }
+        .onChange(of: tripContext.daysRevision, initial: true) { _, _ in loadDays() }
         .sheet(isPresented: $isEditorPresented) {
-            TripEditorSheet(trip: trip, isSaving: isSaving) { request in
-                Task { await updateTrip(request) }
-            }
+            TripFormSheet(trip: trip, errorMessage: $editorError, save: updateTrip)
             .presentationDetents([.medium, .large])
             .presentationDragIndicator(.visible)
         }
@@ -277,145 +240,239 @@ private struct TripDetailView: View {
         }
     }
 
-    private func loadDays() async {
-        isLoadingDays = true
-        dayError = ""
-        defer { isLoadingDays = false }
+    private func loadDays() {
         do {
-            days = try await client.request(path: "travel/trips/\(trip.uuid)/days", tokenProvider: session)
+            days = try tripContext.days(for: trip)
+            dayError = ""
         } catch {
             dayError = error.localizedDescription
         }
     }
 
-    private func updateTrip(_ request: TripUpdateRequest) async {
-        await performTripWrite(path: "travel/trips/\(trip.uuid)", method: "PUT", body: request) { updated in
-            trip = updated
-            isEditorPresented = false
-        }
-    }
-
-    private func updateTripStatus(_ status: TripStatus) async {
-        await performTripWrite(
-            path: "travel/trips/\(trip.uuid)",
-            method: "PUT",
-            body: TripStatusUpdateRequest(status: status.rawValue)
-        ) { updated in
-            trip = updated
-        }
-    }
-
-    private func performTripWrite<Body: Encodable>(path: String, method: String, body: Body, onSuccess: @escaping (Trip) -> Void) async {
-        isSaving = true
-        actionError = ""
-        defer { isSaving = false }
+    private func updateTrip(_ form: TripForm) {
+        var edited = trip
+        edited.title = form.title
+        edited.destination = form.destination
+        edited.startDate = form.startDate
+        edited.endDate = form.endDate
         do {
-            let updated: Trip = try await client.request(path: path, method: method, body: body, tokenProvider: session)
-            onSuccess(updated)
-            if let userUuid = session.profile?.uuid {
-                tripContext.upsert(updated, for: userUuid)
-            }
+            try tripContext.save(edited)
+            editorError = ""
+            isEditorPresented = false
+        } catch {
+            editorError = error.localizedDescription
+        }
+    }
+
+    private func updateStatus(_ status: TripStatus) {
+        guard status.rawValue != trip.status else { return }
+        var edited = trip
+        edited.status = status.rawValue
+        do {
+            try tripContext.save(edited)
         } catch {
             actionError = error.localizedDescription
         }
     }
 }
 
-/// 输入表单只编辑后端允许的 Trip 元数据；DatePicker 可避免字符串日期解析歧义。
-private struct TripEditorSheet: View {
-    let trip: Trip
-    let isSaving: Bool
-    let save: (TripUpdateRequest) -> Void
+/// 查看和编辑一天的安排；修改先保存在本机，联网后自动上传。
+private struct ItineraryDayView: View {
+    let canEdit: Bool
+    let save: (ItineraryDay) throws -> Void
+    private let original: ItineraryDay
+    @State private var draft: ItineraryDay
+    @State private var isEditing = false
+    @State private var errorMessage = ""
+
+    // 与服务端的长度限制一致，避免保存到本机后无法上传。
+    private static let shortTextLimit = 200
+    private static let longTextLimit = 300
+
+    init(day: ItineraryDay, canEdit: Bool, save: @escaping (ItineraryDay) throws -> Void) {
+        original = day
+        self.canEdit = canEdit
+        self.save = save
+        _draft = State(initialValue: day)
+    }
+
+    var body: some View {
+        Group {
+            if isEditing {
+                editor
+            } else {
+                details
+            }
+        }
+        .themedScrollBackground()
+        .navigationTitle("第 \(original.dayIndex) 天")
+        .navigationBarBackButtonHidden(isEditing)
+        .toolbar {
+            if isEditing {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") {
+                        errorMessage = ""
+                        isEditing = false
+                    }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("保存", action: saveDraft)
+                        .disabled(!isDraftValid)
+                }
+            } else if canEdit {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("编辑") {
+                        draft = original
+                        isEditing = true
+                    }
+                }
+            }
+        }
+    }
+
+    private var details: some View {
+        List {
+            if original.isEmpty {
+                Text("暂无安排").foregroundStyle(.secondary)
+            }
+            if !original.spots.isEmpty {
+                Section("地点") {
+                    ForEach(original.spots) { spot in
+                        VStack(alignment: .leading) {
+                            Text(spot.name)
+                            if let address = spot.address, !address.isEmpty {
+                                Text(address).font(.subheadline).foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                }
+            }
+            textSection("交通", original.transportation)
+            textSection("住宿", original.accommodation)
+            textSection("早餐", original.mealBreakfast)
+            textSection("午餐", original.mealLunch)
+            textSection("晚餐", original.mealDinner)
+            textSection("备注", original.notes)
+        }
+    }
+
+    private var editor: some View {
+        Form {
+            if !errorMessage.isEmpty {
+                Text(errorMessage).font(.footnote).foregroundStyle(.red)
+            }
+            Section("地点") {
+                ForEach($draft.spots) { $spot in
+                    VStack(alignment: .leading) {
+                        TextField("地点名称", text: $spot.name)
+                        TextField("地址（可选）", text: optionalText($spot.address))
+                            .font(.subheadline)
+                    }
+                }
+                .onDelete { draft.spots.remove(atOffsets: $0) }
+                .onMove { draft.spots.move(fromOffsets: $0, toOffset: $1) }
+                Button("添加地点", systemImage: "plus") { draft.spots.append(.new()) }
+            }
+            Section("交通与住宿") {
+                TextField("交通（可选）", text: optionalText($draft.transportation), axis: .vertical)
+                TextField("住宿（可选）", text: optionalText($draft.accommodation), axis: .vertical)
+            }
+            Section("餐饮") {
+                TextField("早餐（可选）", text: optionalText($draft.mealBreakfast))
+                TextField("午餐（可选）", text: optionalText($draft.mealLunch))
+                TextField("晚餐（可选）", text: optionalText($draft.mealDinner))
+            }
+            Section("备注") {
+                TextField("备注（可选）", text: optionalText($draft.notes), axis: .vertical)
+                    .lineLimit(3...8)
+            }
+            if !isDraftValid {
+                Text("地点名称不能为空，且不超过 100 个字；地址和住宿不超过 300 个字，交通和餐饮不超过 200 个字，备注不超过 2000 个字。")
+                    .font(.footnote)
+                    .foregroundStyle(.red)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func textSection(_ title: String, _ text: String?) -> some View {
+        if let text, !text.isEmpty {
+            Section(title) { Text(text) }
+        }
+    }
+
+    /// 输入框清空时保存为没有内容，而不是空字符串。
+    private func optionalText(_ value: Binding<String?>) -> Binding<String> {
+        Binding(
+            get: { value.wrappedValue ?? "" },
+            set: { value.wrappedValue = $0.isEmpty ? nil : $0 }
+        )
+    }
+
+    /// 判断输入是否符合服务端的长度限制。
+    private var isDraftValid: Bool {
+        let shortTexts = [draft.transportation, draft.mealBreakfast, draft.mealLunch, draft.mealDinner]
+        return shortTexts.allSatisfy { ($0?.unicodeScalars.count ?? 0) <= Self.shortTextLimit }
+            && (draft.accommodation?.unicodeScalars.count ?? 0) <= Self.longTextLimit
+            && (draft.notes?.unicodeScalars.count ?? 0) <= 2000
+            && draft.spots.allSatisfy {
+                let name = $0.name.trimmingCharacters(in: .whitespacesAndNewlines)
+                return !name.isEmpty && $0.name.unicodeScalars.count <= 100
+                    && ($0.address?.unicodeScalars.count ?? 0) <= Self.longTextLimit
+            }
+    }
+
+    private func saveDraft() {
+        do {
+            try save(draft)
+            errorMessage = ""
+            isEditing = false
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+}
+
+/// 行程表单填写的内容，日期已换算为行程日期。
+private struct TripForm {
+    let title: String
+    let destination: String?
+    let startDate: Date
+    let endDate: Date
+}
+
+/// 新增和编辑行程共用的表单；日期由 DatePicker 提供，避免用户输入格式错误的日期字符串。
+private struct TripFormSheet: View {
+    let isCreating: Bool
+    @Binding var errorMessage: String
+    let save: (TripForm) -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var title: String
     @State private var destination: String
     @State private var startDate: Date
     @State private var endDate: Date
 
-    init(trip: Trip, isSaving: Bool, save: @escaping (TripUpdateRequest) -> Void) {
-        self.trip = trip
-        self.isSaving = isSaving
+    init(trip: Trip?, errorMessage: Binding<String>, save: @escaping (TripForm) -> Void) {
+        isCreating = trip == nil
+        _errorMessage = errorMessage
         self.save = save
-        _title = State(initialValue: trip.title)
-        _destination = State(initialValue: trip.destination ?? "")
-        _startDate = State(initialValue: trip.startDate)
-        _endDate = State(initialValue: trip.endDate)
+        _title = State(initialValue: trip?.title ?? "")
+        _destination = State(initialValue: trip?.destination ?? "")
+        let today = Date()
+        _startDate = State(initialValue: trip.map { CalendarDay.pickerDate(from: $0.startDate) } ?? today)
+        _endDate = State(initialValue: trip.map { CalendarDay.pickerDate(from: $0.endDate) }
+            ?? Calendar.current.date(byAdding: .day, value: 1, to: today)!)
     }
 
     private var trimmedTitle: String { title.trimmingCharacters(in: .whitespacesAndNewlines) }
-    private var isDateRangeValid: Bool { startDate <= endDate }
-
-    var body: some View {
-        NavigationStack {
-            Form {
-                TextField("行程名称", text: $title)
-                TextField("目的地（可选）", text: $destination)
-                DatePicker("开始日期", selection: $startDate, displayedComponents: .date)
-                DatePicker("结束日期", selection: $endDate, in: startDate..., displayedComponents: .date)
-                if !isDateRangeValid {
-                    Text("结束日期不能早于开始日期").foregroundStyle(.red)
-                }
-            }
-            .themedScrollBackground()
-            .navigationTitle("编辑行程")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("取消") { dismiss() }.disabled(isSaving)
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button(isSaving ? "保存中" : "保存") {
-                        let trimmedDestination = destination.trimmingCharacters(in: .whitespacesAndNewlines)
-                        save(TripUpdateRequest(
-                            title: trimmedTitle,
-                            destination: trimmedDestination.isEmpty ? nil : trimmedDestination,
-                            startDate: startDate,
-                            endDate: endDate
-                        ))
-                    }
-                    .disabled(isSaving || trimmedTitle.isEmpty || !isDateRangeValid)
-                }
-            }
-        }
+    private var trimmedDestination: String { destination.trimmingCharacters(in: .whitespacesAndNewlines) }
+    // 与服务端的长度限制一致，避免保存到本机后无法上传。
+    private var isTextTooLong: Bool {
+        trimmedTitle.unicodeScalars.count > 100 || trimmedDestination.unicodeScalars.count > 200
     }
-}
-
-private struct ItineraryDayView: View {
-    let day: ItineraryDay
-    var body: some View {
-        List {
-            if let transportation = day.transportation { Section("交通") { Text(transportation) } }
-            if let accommodation = day.accommodation { Section("住宿") { Text(accommodation) } }
-            Section("地点") {
-                ForEach(day.spots) { spot in
-                    VStack(alignment: .leading) {
-                        Text(spot.name)
-                        if let address = spot.address { Text(address).font(.subheadline).foregroundStyle(.secondary) }
-                    }
-                }
-            }
-            if let notes = day.notes, !notes.isEmpty { Section("备注") { Text(notes) } }
-        }
-        .themedScrollBackground()
-        .navigationTitle("第 \(day.dayIndex) 天")
+    private var isDateRangeValid: Bool {
+        CalendarDay.day(fromPicker: startDate) <= CalendarDay.day(fromPicker: endDate)
     }
-}
-
-/// POST 行程动作没有请求体时使用的空 JSON 对象，复用 APIClient 的统一认证和错误处理链路。
-private struct EmptyRequest: Encodable {}
-
-/// 手动创建行程表单；日期由 DatePicker 提供，避免用户输入格式错误的日期字符串。
-private struct TripCreatorSheet: View {
-    let isSaving: Bool
-    @Binding var errorMessage: String
-    let create: (TripCreateRequest) -> Void
-    @Environment(\.dismiss) private var dismiss
-    @State private var title = ""
-    @State private var destination = ""
-    @State private var startDate = Date()
-    @State private var endDate = Calendar.current.date(byAdding: .day, value: 1, to: Date()) ?? Date()
-
-    private var trimmedTitle: String { title.trimmingCharacters(in: .whitespacesAndNewlines) }
 
     var body: some View {
         NavigationStack {
@@ -427,6 +484,12 @@ private struct TripCreatorSheet: View {
                 Section("日期") {
                     DatePicker("开始日期", selection: $startDate, displayedComponents: .date)
                     DatePicker("结束日期", selection: $endDate, in: startDate..., displayedComponents: .date)
+                    if !isDateRangeValid {
+                        Text("结束日期不能早于开始日期").foregroundStyle(.red)
+                    }
+                }
+                if isTextTooLong {
+                    Text("行程名称不能超过 100 个字，目的地不能超过 200 个字").foregroundStyle(.red)
                 }
                 if !errorMessage.isEmpty {
                     Text(errorMessage)
@@ -435,23 +498,22 @@ private struct TripCreatorSheet: View {
                 }
             }
             .themedScrollBackground()
-            .navigationTitle("新增行程")
+            .navigationTitle(isCreating ? "新增行程" : "编辑行程")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("取消") { dismiss() }.disabled(isSaving)
+                    Button("取消") { dismiss() }
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button(isSaving ? "创建中" : "创建") {
-                        let trimmedDestination = destination.trimmingCharacters(in: .whitespacesAndNewlines)
-                        create(TripCreateRequest(
+                    Button(isCreating ? "创建" : "保存") {
+                        save(TripForm(
                             title: trimmedTitle,
                             destination: trimmedDestination.isEmpty ? nil : trimmedDestination,
-                            startDate: startDate,
-                            endDate: endDate
+                            startDate: CalendarDay.day(fromPicker: startDate),
+                            endDate: CalendarDay.day(fromPicker: endDate)
                         ))
                     }
-                    .disabled(isSaving || trimmedTitle.isEmpty)
+                    .disabled(trimmedTitle.isEmpty || isTextTooLong || !isDateRangeValid)
                 }
             }
         }

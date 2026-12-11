@@ -15,6 +15,7 @@ from app.travel.schemas import (
     PlanResponse,
     PlanUpdateRequest,
     TripCreateRequest,
+    TripDaysResponse,
     TripResponse,
     TripUpdateRequest,
 )
@@ -171,6 +172,15 @@ def convert_plan_to_trip(
 ) -> ApiResponse[TripResponse]:
     """将计划转为正式行程。"""
     return success(service.convert_plan_to_trip(db, user_uuid, plan_uuid), "计划已转为正式行程")
+
+
+@router.get("/trip-days", response_model=ApiResponse[list[TripDaysResponse]])
+def list_all_trip_days(
+    db: Session = Depends(get_db),
+    user_uuid: str = Depends(get_current_user_uuid),
+) -> ApiResponse[list[TripDaysResponse]]:
+    """获取当前用户全部正式行程的每日安排。"""
+    return success(service.list_all_trip_days(db, user_uuid))
 
 
 @router.get("/trips/{trip_uuid}/days", response_model=ApiResponse[list[ItineraryDayResponse]])

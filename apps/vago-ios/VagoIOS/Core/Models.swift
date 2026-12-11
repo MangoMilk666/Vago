@@ -171,17 +171,25 @@ struct Trip: Codable, Identifiable {
     // 行程主键，同时作为 SwiftUI 列表稳定标识。
     let uuid: String
     // 用户输入或计划转换后生成的行程名称。
-    let title: String
+    var title: String
     // 目的地可以暂未设置，所以用 Optional 接收 JSON null。
-    let destination: String?
-    // 行程起止日期由 APIClient 的自定义日期解码器转换为 Date。
-    let startDate: Date
-    let endDate: Date
+    var destination: String?
+    // 行程起止日期统一为该日的 UTC 零点，换算和显示都使用 CalendarDay。
+    var startDate: Date
+    var endDate: Date
     // 1=未开始、2=进行中、3=已结束；状态不决定足迹记录目标。
-    let status: Int
+    var status: Int
+    var createdAt: Date? = nil
+    // 最近修改时间，用来比较本机和服务端哪一份更新。
+    var updatedAt: Date? = nil
 
     var id: String { uuid }
 
+    /// 判断名称、目的地和起止日期是否与另一份行程相同，不比较状态。
+    func hasSameDetails(as other: Trip) -> Bool {
+        title == other.title && destination == other.destination
+            && startDate == other.startDate && endDate == other.endDate
+    }
 }
 
 /// 与 FastAPI Trip 的状态值保持一致，避免页面散落难以理解的 1/2/3 魔法数字。
@@ -199,24 +207,21 @@ enum TripStatus: Int, CaseIterable {
     }
 }
 
-/// 行程详情页编辑时提交的有限字段；封面上传尚未实现，因此不会伪造 coverImageKey 写入能力。
+/// 上传行程名称、目的地和日期；封面上传尚未实现，因此不会伪造 coverImageKey 写入能力。
 struct TripUpdateRequest: Encodable {
-    let title: String
-    let destination: String?
-    // Travel API 的日期字段是纯 yyyy-MM-dd，不应把 DatePicker 的本地时区时间编码成完整 UTC 时间戳。
-    let startDate: String
-    let endDate: String
+    let trip: Trip
 
-    init(title: String, destination: String?, startDate: Date, endDate: Date) {
-        self.title = title
-        self.destination = destination
-        self.startDate = Self.calendarDateString(from: startDate)
-        self.endDate = Self.calendarDateString(from: endDate)
+    private enum CodingKeys: String, CodingKey {
+        case title, destination, startDate, endDate
     }
 
-    private static func calendarDateString(from date: Date) -> String {
-        let components = Calendar.current.dateComponents([.year, .month, .day], from: date)
-        return String(format: "%04d-%02d-%02d", components.year ?? 0, components.month ?? 0, components.day ?? 0)
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(trip.title, forKey: .title)
+        // 服务端把“没有这个字段”当作不修改，所以清空目的地时要明确写出 null。
+        try container.encode(trip.destination, forKey: .destination)
+        try container.encode(CalendarDay.string(from: trip.startDate), forKey: .startDate)
+        try container.encode(CalendarDay.string(from: trip.endDate), forKey: .endDate)
     }
 }
 
@@ -225,89 +230,128 @@ struct TripStatusUpdateRequest: Encodable {
     let status: Int
 }
 
-/// 手动创建正式行程的最小请求；服务端负责将新行程固定初始化为“未开始”。
+/// 上传在手机上创建的行程。编号由手机生成，网络重试不会创建第二份；服务端把新行程固定为“未开始”。
 struct TripCreateRequest: Encodable {
+    let uuid: String
     let title: String
     let destination: String?
     let startDate: String
     let endDate: String
 
-    init(title: String, destination: String?, startDate: Date, endDate: Date) {
-        self.title = title
-        self.destination = destination
-        self.startDate = Self.calendarDateString(from: startDate)
-        self.endDate = Self.calendarDateString(from: endDate)
-    }
-
-    private static func calendarDateString(from date: Date) -> String {
-        let components = Calendar.current.dateComponents([.year, .month, .day], from: date)
-        return String(format: "%04d-%02d-%02d", components.year ?? 0, components.month ?? 0, components.day ?? 0)
+    init(trip: Trip) {
+        uuid = trip.uuid
+        title = trip.title
+        destination = trip.destination
+        startDate = CalendarDay.string(from: trip.startDate)
+        endDate = CalendarDay.string(from: trip.endDate)
     }
 }
 
-struct ItineraryDay: Decodable, Identifiable {
-    // 每日安排记录的主键，而非自然日字符串。
-    let uuid: String
-    // 该行程日对应的实际日期与第几天序号。
+/// 一天的日程，以日期作为标识；所有内容都可以只填一部分。
+struct ItineraryDay: Codable, Identifiable {
     let dayDate: Date
-    let dayIndex: Int
-    // 三个 Optional 字段允许用户只填写部分行程安排。
-    let transportation: String?
-    let accommodation: String?
-    let notes: String?
-    let spots: [ItinerarySpot]
+    // 第几天，由行程起止日期决定。
+    var dayIndex: Int
+    var transportation: String? = nil
+    var accommodation: String? = nil
+    var mealBreakfast: String? = nil
+    var mealLunch: String? = nil
+    var mealDinner: String? = nil
+    var notes: String? = nil
+    var spots: [ItinerarySpot] = []
+    var updatedAt: Date? = nil
 
-    var id: String { uuid }
+    var id: Date { dayDate }
+
+    /// 判断这一天是否没有任何安排。
+    var isEmpty: Bool {
+        let texts = [transportation, accommodation, mealBreakfast, mealLunch, mealDinner, notes]
+        return spots.isEmpty && texts.allSatisfy { $0?.isEmpty != false }
+    }
 }
 
-struct ItinerarySpot: Decodable, Identifiable {
-    // 行程日内地点记录的主键与名称。
+struct ItinerarySpot: Codable, Identifiable {
     let uuid: String
-    let name: String
-    let address: String?
+    var name: String
+    var address: String?
+    // 以下三项目前只在网页端编辑；手机上传整天日程时原样带回，避免丢失。
+    var category: Int
+    var durationMinutes: Int?
+    var notes: String?
 
     var id: String { uuid }
+
+    /// 在手机上新增的地点，编号只用于列表显示，上传后由服务端重新生成。
+    static func new() -> Self {
+        Self(uuid: UUID().uuidString, name: "", address: nil, category: 0, durationMinutes: nil, notes: nil)
+    }
 }
 
-/// iOS 离线队列中的 GPS 样本；clientUuid 是服务端去重所需的稳定幂等键。
-struct PendingLocationSample: Codable, Identifiable {
-    // 客户端生成的 UUID，批量同步时作为服务端幂等去重键。
-    let id: UUID
-    // 位置必须绑定所属正式行程，避免不同旅行的轨迹混在一起。
+/// 一份行程及其全部日程，供一次更新本机副本。
+struct TripDays: Decodable {
+    let tripUuid: String
+    let days: [ItineraryDay]
+}
+
+/// 上传手机上编辑过的一天日程。预算目前只在网页端编辑，不写入请求，服务端会保留原值。
+struct ItineraryDayUpdateRequest: Encodable {
+    let day: ItineraryDay
+
+    private enum CodingKeys: String, CodingKey {
+        case transportation, accommodation, mealBreakfast, mealLunch, mealDinner, notes, spots
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        // 没有内容的项目明确写出 null，服务端才会清空它们。
+        try container.encode(day.transportation, forKey: .transportation)
+        try container.encode(day.accommodation, forKey: .accommodation)
+        try container.encode(day.mealBreakfast, forKey: .mealBreakfast)
+        try container.encode(day.mealLunch, forKey: .mealLunch)
+        try container.encode(day.mealDinner, forKey: .mealDinner)
+        try container.encode(day.notes, forKey: .notes)
+        try container.encode(day.spots, forKey: .spots)
+    }
+}
+
+/// 上传一个 GPS 点；clientUuid 是服务端去重使用的编号。
+struct LocationSampleUpload: Encodable {
+    let clientUuid: String
+    let latitude: Double
+    let longitude: Double
+    let accuracyM: Double?
+    let speedMps: Double?
+    let trackingSegmentUuid: String?
+    let recordedAt: Date
+
+    init(footprint: TravelFootprint) {
+        // 服务端按原文区分大小写去重。旧版本上传的是大写编号，这里保持一致，升级后重传不会产生重复点。
+        clientUuid = UUID(uuidString: footprint.clientEventUuid)?.uuidString ?? footprint.clientEventUuid
+        latitude = footprint.latitude
+        longitude = footprint.longitude
+        accuracyM = footprint.accuracyM
+        speedMps = footprint.speedMps
+        trackingSegmentUuid = footprint.trackingSegmentUuid
+        recordedAt = footprint.occurredAt
+    }
+}
+
+/// 旧版本存在 UserDefaults 里的待传 GPS 点，只用于升级后导入本机足迹数据库。
+struct PendingLocationSample: Codable {
+    let clientUuid: UUID
     let tripUuid: String
     let latitude: Double
     let longitude: Double
     let accuracyM: Double?
     let speedMps: Double?
-    // 一段连续前台记录共用的标识；它只表达路线断点，与服务端会话和 clientUuid 无关。
     let trackingSegmentUuid: String?
     let recordedAt: Date
 
-    // 默认参数 id: UUID = UUID() 让调用方创建普通样本时无需手动生成标识。
-    init(
-        id: UUID = UUID(),
-        tripUuid: String,
-        latitude: Double,
-        longitude: Double,
-        accuracyM: Double?,
-        speedMps: Double?,
-        trackingSegmentUuid: String? = nil,
-        recordedAt: Date
-    ) {
-        self.id = id
-        self.tripUuid = tripUuid
-        self.latitude = latitude
-        self.longitude = longitude
-        self.accuracyM = accuracyM
-        self.speedMps = speedMps
-        self.trackingSegmentUuid = trackingSegmentUuid
-        self.recordedAt = recordedAt
-    }
-
-    /// Codable 默认将 id 编码为 UUID；服务端契约使用 clientUuid，因此显式映射字段名称。
-    enum CodingKeys: String, CodingKey {
-        case id = "clientUuid"
-        case tripUuid, latitude, longitude, accuracyM, speedMps, trackingSegmentUuid, recordedAt
+    var footprint: TravelFootprint {
+        .local(
+            id: clientUuid, tripUuid: tripUuid, kind: .automaticGPS, latitude: latitude, longitude: longitude,
+            accuracyM: accuracyM, speedMps: speedMps, trackingSegmentUuid: trackingSegmentUuid, occurredAt: recordedAt
+        )
     }
 }
 
@@ -326,12 +370,12 @@ struct CurrentLocationFix {
     }
 }
 
-/// 批量 GPS 同步结果；成功后 iOS 才能从本地队列移除对应样本。
+/// 批量上传 GPS 的结果；请求成功后这批点不再等待上传，但仍保存在手机上。
 struct LocationSyncResult: Decodable {
-    // 新接收数量与命中幂等去重的重复数量；两者都代表本地样本可安全移除。
     let acceptedCount: Int
+    // 服务端此前已经收到的数量。
     let duplicateCount: Int
-    // 接近已有手动打卡而被服务端跳过的自动点，同样不需要留在本地待传队列。
+    // 离已有打卡太近、服务端没有保存的数量。
     let skippedCount: Int?
 }
 
@@ -378,11 +422,26 @@ struct TravelFootprint: Decodable, Identifiable {
     let occurredAt: Date
 
     var id: String { uuid }
-}
 
-/// 采样器只需要知道手动打卡的坐标和行程归属，避免依赖地图展示模型。
-struct ManualCheckinCoordinate {
-    let tripUuid: String
-    let latitude: Double
-    let longitude: Double
+    /// 在手机上产生的足迹；上传前还没有服务端编号，uuid 暂时与手机生成的编号相同。
+    static func local(
+        id: UUID = UUID(),
+        tripUuid: String,
+        kind: TravelFootprintType,
+        latitude: Double,
+        longitude: Double,
+        accuracyM: Double? = nil,
+        speedMps: Double? = nil,
+        trackingSegmentUuid: String?,
+        locationName: String? = nil,
+        note: String? = nil,
+        occurredAt: Date
+    ) -> Self {
+        let key = id.uuidString.lowercased()
+        return Self(
+            uuid: key, clientEventUuid: key, tripUuid: tripUuid, footprintType: kind,
+            latitude: latitude, longitude: longitude, accuracyM: accuracyM, speedMps: speedMps,
+            trackingSegmentUuid: trackingSegmentUuid, locationName: locationName, note: note, occurredAt: occurredAt
+        )
+    }
 }

@@ -67,6 +67,82 @@ def test_trip_crud_is_scoped_by_current_user(db_session: Session):
     assert exc_info.value.code == "FORBIDDEN"
 
 
+def test_client_created_trip_is_not_duplicated_on_retry(db_session: Session):
+    """测试：iOS 用同一个编号重试时只保留一份行程，且不能占用他人或已删除的编号。"""
+    payload = TripCreateRequest(
+        uuid="0123456789abcdef0123456789abcdef",
+        title="离线创建",
+        startDate=date(2026, 12, 20),
+        endDate=date(2026, 12, 21),
+    )
+
+    first = service.create_trip(db_session, "user-a", payload)
+    retried = service.create_trip(db_session, "user-a", payload)
+
+    assert first.uuid == retried.uuid == payload.uuid
+    assert len(service.list_trips(db_session, "user-a")) == 1
+    with pytest.raises(AppException) as other_user:
+        service.create_trip(db_session, "user-b", payload)
+    assert other_user.value.code == "TRIP_UUID_UNAVAILABLE"
+
+    service.delete_trip(db_session, "user-a", first.uuid)
+    with pytest.raises(AppException) as deleted:
+        service.create_trip(db_session, "user-a", payload)
+    assert deleted.value.code == "TRIP_UUID_UNAVAILABLE"
+
+
+def test_all_trip_days_only_include_own_trips(db_session: Session):
+    """测试：一次读取全部日程时只返回当前用户的行程，并带有更新时间。"""
+    for user_uuid in ("user-a", "user-b"):
+        service.create_trip(
+            db_session,
+            user_uuid,
+            TripCreateRequest(title=user_uuid, startDate=date(2026, 12, 20), endDate=date(2026, 12, 21)),
+        )
+    own_trip = service.list_trips(db_session, "user-a")[0]
+    service.update_itinerary_day(
+        db_session, "user-a", own_trip.uuid, ItineraryDay.REF_TYPE_TRIP, 2,
+        ItineraryDayUpdateRequest(notes="看海"),
+    )
+
+    result = service.list_all_trip_days(db_session, "user-a")
+
+    assert [item.trip_uuid for item in result] == [own_trip.uuid]
+    assert [day.notes for day in result[0].days] == [None, "看海"]
+    assert all(day.updated_at is not None for day in result[0].days)
+
+
+def test_shifted_trip_dates_keep_day_content_and_edit_time(db_session: Session):
+    """测试：行程整体后移一天后，日程仍留在原日期，修改时间不变，编辑也写到正确的日期。"""
+    trip = service.create_trip(
+        db_session,
+        "user-a",
+        TripCreateRequest(title="改期", startDate=date(2026, 12, 20), endDate=date(2026, 12, 22)),
+    )
+    edited = service.update_itinerary_day(
+        db_session, "user-a", trip.uuid, ItineraryDay.REF_TYPE_TRIP, 2, ItineraryDayUpdateRequest(notes="看海"),
+    )
+    service.update_trip(
+        db_session, "user-a", trip.uuid,
+        TripUpdateRequest(startDate=date(2026, 12, 21), endDate=date(2026, 12, 23)),
+    )
+
+    db_session.expire_all()
+    days = service.get_itinerary_days(db_session, "user-a", trip.uuid, ItineraryDay.REF_TYPE_TRIP)
+    db_session.expire_all()
+    reread = service.get_itinerary_days(db_session, "user-a", trip.uuid, ItineraryDay.REF_TYPE_TRIP)
+
+    assert [(day.day_index, day.day_date.day, day.notes) for day in days] == [
+        (1, 21, "看海"), (2, 22, None), (3, 23, None),
+    ]
+    assert reread[0].updated_at == edited.updated_at
+
+    updated = service.update_itinerary_day(
+        db_session, "user-a", trip.uuid, ItineraryDay.REF_TYPE_TRIP, 1, ItineraryDayUpdateRequest(notes="改去爬山"),
+    )
+    assert updated.day_date == date(2026, 12, 21)
+
+
 def test_create_trip_initializes_empty_itinerary_days(db_session: Session):
     """测试：新建正式行程时会在同一事务预创建全部空日程。"""
     trip = service.create_trip(

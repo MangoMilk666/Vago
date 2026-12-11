@@ -3,20 +3,19 @@ import SwiftUI
 /// 指定行程的只读旅行地图；历史浏览与当前定位采集分开，避免误向历史行程写入足迹数据。
 struct TripMapDetailView: View {
     @EnvironmentObject private var session: SessionStore
-    @EnvironmentObject private var tracking: LocationTrackingStore
+    @EnvironmentObject private var sync: CloudSyncStore
+    @ObservedObject private var footprintStore = LocalFootprintStore.shared
+    @StateObject private var footprintRepository = FootprintRepository()
     let trip: Trip
-    @State private var points: [FootprintDisplayPoint] = []
-    @State private var isLoading = true
+    @State private var isLoading = false
     @State private var errorMessage = ""
-    @State private var isShowingCachedData = false
     // 仅控制自动 GPS 圆点图层；轨迹折线与手动打卡标记始终保留。
     @State private var areFootprintSamplesVisible = false
-    private let client = APIClient()
 
     var body: some View {
         ZStack(alignment: .top) {
             TravelMapCanvas(
-                locations: points,
+                locations: footprintRepository.displayPoints,
                 currentLocation: nil,
                 locateRequestID: 0,
                 areFootprintSamplesVisible: areFootprintSamplesVisible,
@@ -25,35 +24,27 @@ struct TripMapDetailView: View {
             )
             .ignoresSafeArea(edges: .bottom)
 
-            if isLoading {
-                ProgressView("正在读取旅行地图")
-                    .padding()
-                    .background(.ultraThinMaterial, in: Capsule())
-            } else if !errorMessage.isEmpty {
-                VStack(spacing: 10) {
-                    Text(errorMessage)
-                        .font(.footnote)
-                        .foregroundStyle(.red)
-                    Button("重新读取") { Task { await load() } }
-                        .buttonStyle(.bordered)
+            // 如果本机已有足迹，直接显示地图，不等待网络。
+            if footprintRepository.displayPoints.isEmpty {
+                if isLoading {
+                    ProgressView("正在读取旅行地图")
+                        .padding()
+                        .background(.ultraThinMaterial, in: Capsule())
+                } else {
+                    ContentUnavailableView("暂无足迹数据", systemImage: "map", description: Text("这份行程在本机还没有轨迹或打卡。"))
+                        .padding()
+                        .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 14))
+                        .padding()
                 }
-                .padding()
-                .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14))
-                .padding()
-            } else if points.isEmpty {
-                ContentUnavailableView("暂无足迹数据", systemImage: "map", description: Text("这份行程暂时还没有已同步的轨迹或打卡。"))
-                    .padding()
-                    .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 14))
-                    .padding()
             }
-            if isShowingCachedData {
-                Text("离线显示本机已缓存的足迹")
+            if !errorMessage.isEmpty {
+                Text("正在显示本机足迹，云端足迹读取失败：\(errorMessage)")
                     .font(.footnote)
                     .padding(.horizontal, 12)
                     .padding(.vertical, 8)
-                    .background(.ultraThinMaterial, in: Capsule())
+                    .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14))
                     .frame(maxHeight: .infinity, alignment: .top)
-                    .padding(.top, 12)
+                    .padding(12)
             }
         }
         .navigationTitle("旅行地图")
@@ -71,59 +62,22 @@ struct TripMapDetailView: View {
             }
         }
         .task(id: trip.uuid) { await load() }
+        .onChange(of: footprintStore.revision) { _, _ in footprintRepository.reload() }
     }
 
+    /// 先显示本机足迹，再从服务端补充本机没有的部分，例如换手机之前上传过的足迹。
     private func load() async {
+        guard let userUuid = session.profile?.uuid else { return }
+        footprintRepository.show(userUuid: userUuid, tripUuid: trip.uuid)
         isLoading = true
         errorMessage = ""
-        isShowingCachedData = false
         defer { isLoading = false }
-        if let userUuid = session.profile?.uuid {
-            let cached = LocalFootprintStore.shared.footprints(userUuid: userUuid, tripUuid: trip.uuid)
-            let cachedPoints = cached.map { FootprintDisplayPoint.cached($0.footprint, pending: $0.isPendingUpload) }
-            let pendingGPS = tracking.pendingSamples(for: trip.uuid, userUuid: userUuid)
-                .map { FootprintDisplayPoint.local($0, source: .pending) }
-            let localPoints = Self.merge(cachedPoints + pendingGPS)
-            if !localPoints.isEmpty {
-                points = localPoints
-                isLoading = false
-            }
-        }
         do {
-            let footprints: [TravelFootprint] = try await client.request(
-                path: "footprints/trips/\(trip.uuid)/footprints",
-                tokenProvider: session
-            )
-            // 服务端按发生时间返回足迹点位；地图显示模型交给现有分段构建器排序、断段与绘制。
-            let pendingGPS: [FootprintDisplayPoint]
-            if let userUuid = session.profile?.uuid {
-                pendingGPS = tracking.pendingSamples(for: trip.uuid, userUuid: userUuid)
-                    .map { FootprintDisplayPoint.local($0, source: .pending) }
-            } else {
-                pendingGPS = []
-            }
-            points = Self.merge(footprints.map(FootprintDisplayPoint.remote) + pendingGPS)
-            if let userUuid = session.profile?.uuid {
-                LocalFootprintStore.shared.replaceSnapshot(footprints, userUuid: userUuid, tripUuid: trip.uuid)
-            }
+            try await sync.downloadFootprints(tripUuid: trip.uuid)
         } catch {
-            if points.isEmpty {
-                errorMessage = error.localizedDescription
-            } else {
-                isShowingCachedData = true
-            }
-        }
-    }
-
-    private static func merge(_ points: [FootprintDisplayPoint]) -> [FootprintDisplayPoint] {
-        var pointsByKey: [String: FootprintDisplayPoint] = [:]
-        for point in points {
-            // 同一 client event 同时存在于本地队列和服务端快照时，优先采用服务端事实。
-            if let existing = pointsByKey[point.stableKey], case .remote = existing.source { continue }
-            pointsByKey[point.stableKey] = point
-        }
-        return pointsByKey.values.sorted {
-            $0.recordedAt == $1.recordedAt ? $0.stableKey < $1.stableKey : $0.recordedAt < $1.recordedAt
+            // 如果用户已离开页面，不显示取消造成的错误。
+            guard !Task.isCancelled else { return }
+            errorMessage = error.localizedDescription
         }
     }
 }

@@ -42,7 +42,7 @@ Vago 负责上下文收集、协调、约束检查和重规划建议
 | Personal Travel Knowledge | KnowledgeSource、纯文本与 `.md/.txt` 导入、用户隔离、可选语义索引 | 更丰富的个人资料与知识整理能力 |
 | AI 对话 | SSE 对话、来源引用、按需个人知识语义检索和有界只读工具读取 | 跨领域重规划、写操作审批和外部工具 |
 | Plan / Trip / Itinerary | 计划、正式行程、每日安排、行程生命周期与编辑 | Agent 在确认后提出或执行受控的日程更新 |
-| Travel Footprints | iOS 前台 GPS、离线队列、幂等同步、统一足迹点位流、iOS/Web 轨迹与手动打卡 | Photos / Notes 等更多 grounded travel facts |
+| Travel Footprints | iOS 持续记录、默认只存手机、用户可选上传、统一足迹点位流、iOS/Web 轨迹与手动打卡 | Photos / Notes 等更多 grounded travel facts |
 | Travel Memory | 已有已结束行程的事实快照、列表与用户可编辑叙事 | 更丰富的回忆体验和可审视的学习信号 |
 
 ## Personal Travel Context
@@ -66,7 +66,7 @@ Direct Context、SQL structured retrieval 和 semantic RAG 各有边界：明确
 | AI 对话与检索 | 已实现 | SSE、多轮对话、可选个人知识检索与来源引用 |
 | AI 规划 | 开发中 | 结构化计划输入与确认保存链路存在；完整 context-aware planning 仍在演进 |
 | Plans / Trips / Itinerary | 已实现 | 草稿计划、正式行程、每日安排、景点、交通、住宿与生命周期 |
-| Travel Footprints | 已实现 | iOS 前台采样、离线缓冲、幂等同步、分段轨迹、方向指示与手动打卡 |
+| Travel Footprints | 已实现 | iOS 持续记录、本机保存、用户可选上传、分段轨迹、方向指示与手动打卡 |
 | Photos / Notes | 未开发 | 将作为旅行中的 grounded facts |
 | Travel Memory | 基础已实现 | 基于已结束行程刷新事实快照，用户可编辑标题与叙事 |
 | Vago Agent Runtime | 部分已实现 | 有界、按需的只读领域工具与事件；跨领域重规划和写操作审批仍待建设 |
@@ -110,8 +110,8 @@ Vago/
 | --- | --- | --- |
 | 登录与会话 | 手机号 / OAuth、浏览器会话 | 手机号登录、Keychain 凭证与刷新会话 |
 | 知识与 AI | KnowledgeSource 管理、资料导入、AI 对话与规划入口 | 暂不复制复杂资料管理与规划流程 |
-| 计划与行程 | Plan / Trip / Itinerary CRUD、日程编辑 | 查看进行中行程与每日安排 |
-| 旅行足迹 | 已有按行程浏览的 Leaflet 地图、分段路线与打卡 | 前台定位、本地待传队列、幂等同步、分段路线、当前位置与打卡 |
+| 计划与行程 | Plan / Trip / Itinerary CRUD、日程编辑 | 行程创建与编辑、日程编辑，可离线使用并自动同步 |
+| 旅行足迹 | 按行程浏览已上传足迹的 Leaflet 地图、分段路线与打卡 | 后台持续记录、本机保存、可选上传、分段路线、当前位置与打卡 |
 
 ## 后续路线
 

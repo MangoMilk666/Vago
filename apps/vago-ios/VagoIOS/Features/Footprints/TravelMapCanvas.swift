@@ -383,65 +383,23 @@ private struct FootprintStayDot: View {
     }
 }
 
-/// 地图上的联网状态：区分设备断网与服务端无法连接。
-enum MapConnectionStatus: Equatable {
-    case connecting
-    case online
-    case networkDisconnected
-    case serverUnavailable
-
-    var title: String {
-        switch self {
-        case .connecting: "正在连接"
-        case .online: "网络正常"
-        case .networkDisconnected: "网络断开"
-        case .serverUnavailable: "离线模式"
-        }
-    }
-
-    var symbol: String {
-        switch self {
-        case .connecting: "arrow.triangle.2.circlepath"
-        case .online: "wifi"
-        case .networkDisconnected: "wifi.slash"
-        case .serverUnavailable: "exclamationmark.icloud"
-        }
-    }
-
-    var detail: String {
-        switch self {
-        case .connecting: "正在确认服务端连接"
-        case .online: "已连接 Vago 服务端"
-        case .networkDisconnected: "手机当前没有网络，足迹保存在本机"
-        case .serverUnavailable: "手机已联网，暂时无法连接服务端"
-        }
-    }
-
-    var tint: Color {
-        switch self {
-        case .connecting: .secondary
-        case .online: .green
-        case .networkDisconnected, .serverUnavailable: .orange
-        }
-    }
-}
-
 /// 保持地图画布干净的浮层入口；复杂操作改由 sheet 承接。
 struct TravelMapControls: View {
     // 控制层只接收值和闭包，不直接持有 APIClient 或 Store，保持 UI 可复用、容易预览与测试。
     let trip: Trip
+    let recordingMode: FootprintRecordingMode
     let isTracking: Bool
     let isRefreshing: Bool
     let isPreparingCheckin: Bool
     let message: String
-    let refreshError: String?
+    // 足迹目前保存在哪里，例如只在本机或等待上传。
+    let storageDescription: String
     let syncError: String?
     let locationError: String?
     let connectionStatus: MapConnectionStatus
-    let isUsingCachedProfile: Bool
-    let isTripStatusUnverified: Bool
     // () -> Void 表示无参数、无返回值的回调；父视图将具体状态变更作为闭包传进来。
     let onShowTrackingControls: () -> Void
+    let onStopRecording: () -> Void
     let onRefresh: () -> Void
     let areFootprintSamplesVisible: Bool
     let onToggleFootprintSamples: () -> Void
@@ -453,16 +411,27 @@ struct TravelMapControls: View {
         // VStack + Spacer 将顶部信息和底部操作压到全屏地图的两端。
         VStack(spacing: 12) {
             HStack(alignment: .top) {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(trip.title)
-                        .font(.headline)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.8)
-                    Text(isTracking ? "正在记录位置" : "尚未开始记录")
+                // 两种模式都可以点开说明面板，查看当前模式和切换方法。
+                Button(action: onShowTrackingControls) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(trip.title)
+                            .font(.headline)
+                            .foregroundStyle(Color.primary)
+                        HStack(spacing: 4) {
+                            Image(systemName: recordingStatusSymbol)
+                            Text(recordingStatus)
+                            Image(systemName: "chevron.right").imageScale(.small)
+                        }
                         .font(.caption)
-                        .foregroundStyle(isTracking ? .green : .secondary)
+                        .foregroundStyle(isTracking ? Color.green : Color.secondary)
+                    }
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+                    .mapOverlaySurface()
                 }
-                .mapOverlaySurface()
+                .buttonStyle(.plain)
+                .accessibilityLabel("\(trip.title)，\(recordingStatus)")
+                .accessibilityHint("查看记录模式说明")
                 .frame(maxWidth: .infinity, alignment: .leading)
 
                 Spacer()
@@ -474,7 +443,7 @@ struct TravelMapControls: View {
                         Image(systemName: connectionStatus.symbol)
                             .foregroundStyle(connectionStatus.tint)
                             .overlay(alignment: .topTrailing) {
-                                if refreshError != nil || syncError != nil {
+                                if syncError != nil {
                                     Circle()
                                         .fill(.red)
                                         .frame(width: 6, height: 6)
@@ -512,15 +481,7 @@ struct TravelMapControls: View {
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(connectionStatus.tint)
                     Text(connectionStatus.detail).font(.caption)
-                    if isTripStatusUnverified || (isUsingCachedProfile && connectionStatus != .online) {
-                        Text(isTripStatusUnverified ? "正在使用本地资料，行程待联网验证" : "正在使用本地资料，联网后自动更新")
-                            .font(.caption)
-                    }
-                    if let refreshError {
-                        Text("刷新失败：\(refreshError)")
-                            .font(.caption)
-                            .lineLimit(2)
-                    }
+                    Text(storageDescription).font(.caption)
                     if let syncError {
                         Text("同步未完成：\(syncError)")
                             .font(.caption)
@@ -550,24 +511,55 @@ struct TravelMapControls: View {
                     .buttonStyle(.bordered)
                     .accessibilityLabel("回到当前位置")
 
-                    Button(action: onShowTrackingControls) {
-                        Label("记录", systemImage: isTracking ? "record.circle.fill" : "location.fill")
-                    }
-                    .buttonStyle(.borderedProminent)
-
-                    Button(action: onCheckIn) {
-                        if isPreparingCheckin {
-                            ProgressView()
+                    switch recordingMode {
+                    case .continuous:
+                        // 持续记录由系统权限和开关控制，这里只留下打卡作为主按钮。
+                        checkinButton.buttonStyle(.borderedProminent)
+                    case .manual:
+                        if isTracking {
+                            Button(action: onStopRecording) {
+                                Label("停止记录", systemImage: "stop.fill")
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .tint(.red)
                         } else {
-                            Label("打卡", systemImage: "mappin.and.ellipse")
+                            // 先打开面板说明定位权限，再由用户确认开始。
+                            Button(action: onShowTrackingControls) {
+                                Label("开始记录", systemImage: "record.circle")
+                            }
+                            .buttonStyle(.borderedProminent)
                         }
+                        checkinButton.buttonStyle(.bordered)
                     }
-                    .buttonStyle(.bordered)
-                    // 仅在正在获取本次位置时避免重复请求；旧坐标过期不再让入口自动禁用。
-                    .disabled(isPreparingCheckin)
                 }
                 .mapOverlaySurface()
             }
+        }
+    }
+
+    private var checkinButton: some View {
+        Button(action: onCheckIn) {
+            if isPreparingCheckin {
+                ProgressView()
+            } else {
+                Label("打卡", systemImage: "mappin.and.ellipse")
+            }
+        }
+        // 仅在正在获取本次位置时避免重复请求；旧坐标过期不再让入口自动禁用。
+        .disabled(isPreparingCheckin)
+    }
+
+    private var recordingStatus: String {
+        switch recordingMode {
+        case .continuous: "自动记录中"
+        case .manual: isTracking ? "手动记录中" : "手动记录未开始"
+        }
+    }
+
+    private var recordingStatusSymbol: String {
+        switch recordingMode {
+        case .continuous: "location.fill"
+        case .manual: isTracking ? "record.circle.fill" : "record.circle"
         }
     }
 }
@@ -576,68 +568,82 @@ struct TrackingControlSheet: View {
     // @ObservedObject 表示 Store 由父视图所有；此 Sheet 只是观察其 @Published 更新。
     let trip: Trip
     @ObservedObject var tracking: LocationTrackingStore
-    // userUuid 为 Optional，防御会话资料尚未恢复完成时用户点击控制入口。
-    let userUuid: String?
-    let session: SessionStore
-    let onSync: () -> Void
+    let storageDescription: String
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.openURL) private var openURL
 
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
             HStack {
-                Text("位置记录").font(.title3.bold())
+                Text("\(tracking.recordingMode.title)模式").font(.title3.bold())
                 Spacer()
                 Button("完成") { dismiss() }
             }
-            Text(tracking.isTracking ? recordingDescription : permissionDescription)
+            Text(modeDescription)
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
-            Label(tracking.isNetworkAvailable ? "网络已连接" : "当前离线，数据会保存在本机", systemImage: tracking.isNetworkAvailable ? "wifi" : "wifi.slash")
+                .fixedSize(horizontal: false, vertical: true)
+            Label(storageDescription, systemImage: "internaldrive")
                 .font(.footnote)
-                .foregroundStyle(tracking.isNetworkAvailable ? Color.secondary : Color.orange)
-            Button(tracking.isTracking ? "停止记录" : "开始记录") {
-                // 分支条件：记录已开启时停止定位，否则为当前行程开始采样。
+                .foregroundStyle(.secondary)
+            // 只有手动模式才有开始和停止按钮；如果定位权限被拒绝，只能先去系统设置修改。
+            if tracking.recordingMode == .manual, !isPermissionDenied {
                 if tracking.isTracking {
-                    tracking.stopTracking()
-                } else if let userUuid {
-                    tracking.startTracking(tripUuid: trip.uuid, userUuid: userUuid, session: session)
+                    Button("停止记录") {
+                        tracking.stopTracking()
+                        dismiss()
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.large)
+                    .tint(.red)
+                } else {
+                    Button("开始记录") {
+                        tracking.startTracking()
+                        dismiss()
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.large)
                 }
             }
-            .buttonStyle(.borderedProminent)
-            .controlSize(.large)
-            .disabled(!tracking.isTracking && userUuid == nil)
-            Button("同步待传记录", action: onSync)
+            if !tracking.isBackgroundLocationAuthorized {
+                Button("打开系统定位设置") {
+                    openURL(URL(string: UIApplication.openSettingsURLString)!)
+                }
                 .buttonStyle(.bordered)
-            if tracking.pendingCount > 0 {
-                Text("本机待同步 \(tracking.pendingCount) 条位置记录")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
             }
             Spacer()
         }
         .padding(24)
     }
 
-    private var permissionDescription: String {
-        // switch 穷举 Core Location 的授权枚举；@unknown default 让未来系统新增 case 时仍能安全降级。
-        switch tracking.authorizationStatus {
-        case .authorizedAlways, .authorizedWhenInUse:
-            return tracking.isBackgroundLocationAuthorized
-                ? "定位权限已开启，开始后可在后台继续记录。"
-                : "当前仅允许使用期间定位；要在后台持续记录，请允许“始终”访问位置。"
-        case .denied, .restricted:
-            return "请在系统设置中允许 Vago 使用定位，才能记录足迹。"
-        case .notDetermined:
-            return "开始记录时会请求定位权限。"
-        @unknown default:
-            return "定位权限状态暂不可用。"
-        }
+    /// 判断用户或系统限制是否禁止了定位。
+    private var isPermissionDenied: Bool {
+        tracking.authorizationStatus == .denied || tracking.authorizationStatus == .restricted
     }
 
-    private var recordingDescription: String {
-        tracking.isBackgroundLocationAuthorized
-            ? "正在记录 \(trip.title)。切换应用或锁屏后仍会继续记录。"
-            : "正在记录 \(trip.title)。目前只保证应用在前台时持续记录，请将定位权限改为“始终”。"
+    private var modeDescription: String {
+        if tracking.recordingMode == .continuous {
+            return "Vago 正在自动记录“\(trip.title)”，不需要手动开始或停止，切换应用或锁屏后也会继续。如需停止，请在“我的 > 足迹”中关闭“持续记录足迹”，之后改为手动记录。"
+        }
+        if isPermissionDenied {
+            return "请在系统设置中允许 Vago 使用定位，才能记录足迹。"
+        }
+        let status = tracking.isTracking
+            ? "正在记录“\(trip.title)”，点击“停止记录”后结束。"
+            : "点击“开始记录”后才会记录“\(trip.title)”，并由你手动停止。"
+        return status + switchingDescription
+    }
+
+    /// 说明怎样从手动记录改为持续记录。
+    private var switchingDescription: String {
+        switch (tracking.isContinuousRecordingEnabled, tracking.isBackgroundLocationAuthorized) {
+        case (true, _):
+            "将定位权限改为“始终”后，会自动改为持续记录。"
+        case (false, true):
+            "如需自动记录，请在“我的 > 足迹”中打开“持续记录足迹”。"
+        case (false, false):
+            "如需自动记录，请在“我的 > 足迹”中打开“持续记录足迹”，并将定位权限改为“始终”。"
+        }
     }
 }
 

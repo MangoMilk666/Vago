@@ -8,6 +8,7 @@ from uuid import uuid4
 from sqlalchemy import delete, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
+from sqlalchemy.orm.attributes import flag_modified
 
 from app.core.exceptions import AppException
 from app.models.schemas import AiPlanSaveResponse, StructuredDay, StructuredPlan
@@ -20,6 +21,7 @@ from app.travel.schemas import (
     PlanResponse,
     PlanUpdateRequest,
     TripCreateRequest,
+    TripDaysResponse,
     TripResponse,
     TripUpdateRequest,
 )
@@ -116,9 +118,14 @@ def _plan_to_response(plan: Plan) -> PlanResponse:
 
 
 def create_trip(db: Session, user_uuid: str, payload: TripCreateRequest) -> TripResponse:
-    """创建正式行程。"""
+    """创建正式行程；客户端带着编号重试时返回已经创建的那一份。"""
+    # 如果客户端提供了编号，先检查上一次请求是否已经创建成功。
+    if payload.uuid is not None:
+        existing = _find_client_created_trip(db, user_uuid, payload.uuid)
+        if existing is not None:
+            return _trip_to_response(existing)
     trip = Trip(
-        uuid=_new_uuid(),
+        uuid=payload.uuid or _new_uuid(),
         user_uuid=user_uuid,
         title=payload.title,
         destination=payload.destination,
@@ -139,6 +146,28 @@ def create_trip(db: Session, user_uuid: str, payload: TripCreateRequest) -> Trip
     db.commit()
     db.refresh(trip)
     return _trip_to_response(trip)
+
+
+def _find_client_created_trip(db: Session, user_uuid: str, trip_uuid: str) -> Trip | None:
+    """查找客户端编号对应的行程；编号已被他人使用或行程已删除时抛出异常。"""
+    trip = db.scalar(select(Trip).where(Trip.uuid == trip_uuid))
+    if trip is None:
+        return None
+    # 如果行程不属于当前用户或已经删除，不说明具体原因，避免暴露他人数据。
+    if trip.user_uuid != user_uuid or trip.deleted_at is not None:
+        raise AppException("行程编号不可用", status_code=409, code="TRIP_UUID_UNAVAILABLE")
+    return trip
+
+
+def list_all_trip_days(db: Session, user_uuid: str) -> list[TripDaysResponse]:
+    """读取当前用户全部行程的每日安排，供 iOS 一次更新本机副本。"""
+    return [
+        TripDaysResponse(
+            tripUuid=trip.uuid,
+            days=get_itinerary_days(db, user_uuid, trip.uuid, ItineraryDay.REF_TYPE_TRIP),
+        )
+        for trip in list_trips(db, user_uuid)
+    ]
 
 
 def list_trips(db: Session, user_uuid: str) -> list[TripResponse]:
@@ -677,6 +706,7 @@ def _day_to_response(day: ItineraryDay, spots: Iterable[ItinerarySpot]) -> Itine
         mealDinner=day.meal_dinner,
         budgetDay=day.budget_day,
         notes=day.notes,
+        updatedAt=day.updated_at,
         spots=[_spot_to_response(spot) for spot in spots],
     )
 
@@ -714,7 +744,8 @@ def get_itinerary_days(
             # 分支条件：日期区间变化导致 dayIndex 不一致时，自动修正。
             if day.day_index != index:
                 day.day_index = index
-                day.updated_at = utc_now_naive()
+                # 只调整序号，内容没有变化；写回原来的修改时间，避免客户端误以为这一天被编辑过。
+                flag_modified(day, "updated_at")
             all_days.append(day)
 
     db.flush()
@@ -746,16 +777,20 @@ def update_itinerary_day(
     if ref_type == ItineraryDay.REF_TYPE_TRIP:
         _ensure_trip_editable(_get_trip_or_raise(db, ref_uuid, user_uuid))
 
-    day = db.scalar(
-        select(ItineraryDay).where(
+    dates = _resolve_date_range(db, ref_uuid, ref_type, user_uuid) or []
+    # 分支条件：指定 dayIndex 不在日期范围内时，返回资源不存在。
+    if not 1 <= day_index <= len(dates):
+        raise AppException("每日行程不存在", status_code=404, code="ITINERARY_DAY_NOT_FOUND")
+    # 修改起止日期后，范围外的旧日程可能还留着相同序号，所以按日期查找。
+    day = db.scalars(
+        select(ItineraryDay)
+        .where(
             ItineraryDay.ref_uuid == ref_uuid,
             ItineraryDay.ref_type == ref_type,
-            ItineraryDay.day_index == day_index,
+            ItineraryDay.day_date == dates[day_index - 1],
         )
-    )
-    # 分支条件：指定 dayIndex 不在日期范围内时，返回资源不存在。
-    if day is None:
-        raise AppException("每日行程不存在", status_code=404, code="ITINERARY_DAY_NOT_FOUND")
+        .order_by(ItineraryDay.id.asc())
+    ).first()
 
     values = payload.model_dump(exclude_unset=True, exclude={"spots"}, by_alias=False)
     for field_name, value in values.items():

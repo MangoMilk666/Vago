@@ -196,7 +196,6 @@ final class FootprintTrackTests: XCTestCase {
         let coordinate = FootprintPlane(origin: origin).coordinate(for: CGPoint(x: east, y: north))
         return FootprintDisplayPoint(
             stableKey: String(format: "point-%05d", second),
-            serverUuid: nil,
             tripUuid: "trip",
             latitude: coordinate.latitude,
             longitude: coordinate.longitude,
@@ -204,7 +203,6 @@ final class FootprintTrackTests: XCTestCase {
             speedMps: kind == .manualCheckin ? nil : speed,
             trackingSegmentUuid: "segment",
             recordedAt: Date(timeIntervalSince1970: TimeInterval(second)),
-            source: .remote,
             kind: kind,
             locationName: nil,
             note: nil

@@ -5,6 +5,7 @@ struct RootView: View {
     @EnvironmentObject private var session: SessionStore
     @EnvironmentObject private var tracking: LocationTrackingStore
     @EnvironmentObject private var tripContext: TripContextStore
+    @EnvironmentObject private var sync: CloudSyncStore
     @Environment(\.appTheme) private var theme
     @Environment(\.colorScheme) private var colorScheme
 
@@ -26,11 +27,24 @@ struct RootView: View {
         // 根容器始终占用 WindowGroup 提供的完整可用区域，避免首屏内容的固有尺寸压缩 TabView。
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .onChange(of: session.profile?.uuid) { _, userUuid in
-            // 分支条件：退出登录后清理旧账号的内存定位状态，UserDefaults 待传队列仍按账号保留。
-            if userUuid == nil {
+            // 如果退出登录，停止记录和同步；本机的行程和足迹仍按账号保留。
+            guard let userUuid else {
+                sync.deactivate()
                 tracking.reset()
-                tripContext.reset()
+                tripContext.clear()
+                return
             }
+            // 先用本机数据恢复行程和记录目标，再联网同步。
+            tripContext.load(for: userUuid)
+            tracking.setRecordingTrip(tripContext.recordingTrip?.uuid, userUuid: userUuid)
+            sync.activate(userUuid: userUuid, session: session, tripContext: tripContext)
+            Task { await sync.sync() }
+        }
+        .onChange(of: tripContext.recordingTrip?.uuid) { _, tripUuid in
+            guard let userUuid = session.profile?.uuid else { return }
+            tracking.setRecordingTrip(tripUuid, userUuid: userUuid)
+            // 读取新记录行程在服务端已有的足迹。
+            Task { await sync.sync() }
         }
     }
 }
