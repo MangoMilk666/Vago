@@ -30,6 +30,14 @@ export const tripApi = {
   delete:  (uuid)       => http.delete(`/trips/${uuid}`),
 }
 
+// ─── 交通行程 API ─────────────────────────────────────────────────────────────
+// 飞行和火车在 iOS 端录入或导入，Web 只显示。
+
+export const transportApi = {
+  /** 读取自己全部行程的飞行和火车 */
+  list: () => http.get('/transport-legs'),
+}
+
 // ─── 计划 API ────────────────────────────────────────────────────────────────
 
 export const planApi = {

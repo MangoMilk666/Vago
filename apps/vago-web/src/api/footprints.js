@@ -9,7 +9,7 @@ const http = axios.create({
 
 configureHttp(http, '读取足迹失败，请稍后重试')
 
-// 统一足迹 API 同时返回自动 GPS 与手动打卡，避免 Web 拼接两个读模型。
+// 统一足迹 API 同时返回自动 GPS、手动打卡和导入的到访，避免 Web 拼接多个读模型。
 export const footprintApi = {
-  listTripFootprints: (tripUuid) => http.get(`/trips/${tripUuid}/footprints`),
+  listTripFootprints: (tripUuid) => http.get(`/trips/${tripUuid}/footprints`, { params: { includeVisits: true } }),
 }

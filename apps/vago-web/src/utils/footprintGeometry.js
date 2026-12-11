@@ -15,7 +15,7 @@ export function isRenderableCoordinate(point) {
     && point.longitude >= -180 && point.longitude <= 180
 }
 
-function distanceMeters(left, right) {
+export function distanceMeters(left, right) {
   const radians = (degrees) => degrees * Math.PI / 180
   const latitudeDelta = radians(right.latitude - left.latitude)
   const longitudeDelta = radians(right.longitude - left.longitude)
@@ -110,6 +110,12 @@ function routeSegmentsFromSorted(sorted) {
 
 export function buildFootprintSegments(footprints) {
   return routeSegmentsFromSorted([...footprints].sort(compareFootprints))
+}
+
+/** 判断一段是否只有一个速度超过约 198 km/h 的自动点；它来自没有登记的飞行或高铁，单独显示没有意义。 */
+export function isSingleFastPoint(segment) {
+  return segment.length === 1 && segment[0].footprintType === 'AUTO_GPS'
+    && (segment[0].speedMps ?? 0) > MAX_SPEED_METERS_PER_SECOND
 }
 
 /** 自动取景只围住可信路线点与独立有效打卡，不让弱信号漂移拉远地图。 */

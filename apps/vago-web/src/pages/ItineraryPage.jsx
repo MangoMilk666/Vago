@@ -1,7 +1,8 @@
 import React, { useEffect, useState, useCallback } from 'react'
 import { useParams, useSearchParams, useNavigate } from 'react-router-dom'
 import Navbar from '../components/Navbar'
-import { itineraryApi } from '../api/travel'
+import TransportLegList from '../components/TransportLegList'
+import { itineraryApi, transportApi } from '../api/travel'
 
 // ── 常量 ──────────────────────────────────────────────────────────────────────
 const CATEGORY_META = [
@@ -487,6 +488,7 @@ export default function ItineraryPage() {
   const readOnly = type === 'trip' && searchParams.get('readonly') === 'true'
 
   const [days,    setDays]    = useState([])
+  const [legs,    setLegs]    = useState([])
   const [loading, setLoading] = useState(true)
   const [saving,  setSaving]  = useState(false)
   const [error,   setError]   = useState('')
@@ -505,6 +507,13 @@ export default function ItineraryPage() {
         ? await itineraryApi.getTripDays(uuid)
         : await itineraryApi.getPlanDays(uuid)
       if (res.code === 200) setDays(res.data ?? [])
+      // 只有正式行程有飞行和火车记录。
+      if (type === 'trip') {
+        const legRes = await transportApi.list()
+        setLegs((legRes.data ?? []).filter((leg) => leg.tripUuid === uuid))
+      } else {
+        setLegs([])
+      }
     } catch (err) {
       setError(err.message)
     } finally {
@@ -575,6 +584,14 @@ export default function ItineraryPage() {
               </div>
             ))}
           </div>
+        )}
+
+        {/* 飞行和火车 */}
+        {!loading && !error && legs.length > 0 && (
+          <section className="mb-6 rounded-2xl border border-gray-100 bg-white px-4 py-3 shadow-sm">
+            <h2 className="text-sm font-semibold text-gray-900">交通</h2>
+            <TransportLegList legs={legs} />
+          </section>
         )}
 
         {/* 内容 */}

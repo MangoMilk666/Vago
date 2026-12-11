@@ -12,8 +12,10 @@ import {
 import 'leaflet/dist/leaflet.css'
 import Navbar from '../components/Navbar'
 import { footprintApi } from '../api/footprints'
-import { tripApi } from '../api/travel'
-import { buildFootprintSegments, isRenderableCoordinate, selectFootprintViewportPoints, selectVisibleAutomaticPoints } from '../utils/footprintGeometry'
+import { transportApi, tripApi } from '../api/travel'
+import TransportLegList from '../components/TransportLegList'
+import { buildFootprintSegments, isRenderableCoordinate, isSingleFastPoint, selectFootprintViewportPoints, selectVisibleAutomaticPoints } from '../utils/footprintGeometry'
+import { buildTransportRoutes, mergeVisits } from '../utils/transportGeometry'
 
 const STATUS = {
   1: { label: '未开始', className: 'bg-violet-100 text-violet-700' },
@@ -148,13 +150,54 @@ function FootprintLayers({ segments, checkins, showGpsPoints }) {
   )
 }
 
-function FootprintMap({ footprints, showGpsPoints }) {
+function TransportLayers({ routes }) {
+  const positions = (line) => line.map((point) => [point.latitude, point.longitude])
+  return routes.map(({ leg, measuredLines, inferredLines }) => (
+    <React.Fragment key={leg.uuid}>
+      {/* 虚线表示没有 GPS 记录的部分，只是推断的连接。 */}
+      {inferredLines.map((line, index) => (
+        <Polyline key={`inferred-${index}`} positions={positions(line)} pathOptions={{ color: '#0f766e', weight: 2, opacity: 0.7, dashArray: '8 6' }}>
+          <Popup><TransportLegList legs={[leg]} /></Popup>
+        </Polyline>
+      ))}
+      {measuredLines.map((line, index) => (
+        <Polyline key={`measured-${index}`} positions={positions(line)} pathOptions={{ color: '#0f766e', weight: 3, opacity: 0.85 }}>
+          <Popup><TransportLegList legs={[leg]} /></Popup>
+        </Polyline>
+      ))}
+    </React.Fragment>
+  ))
+}
+
+function VisitLayers({ groups }) {
+  return groups.map((visits) => (
+    <CircleMarker
+      key={visits[0].uuid}
+      center={[visits[0].latitude, visits[0].longitude]}
+      radius={6}
+      pathOptions={{ color: '#ffffff', fillColor: '#d97706', fillOpacity: 1, weight: 2 }}
+    >
+      <Popup><VisitPopup visits={visits} /></Popup>
+    </CircleMarker>
+  ))
+}
+
+function FootprintMap({ footprints, legs, showGpsPoints }) {
   const checkins = useMemo(
     () => footprints.filter((item) => item.footprintType === 'MANUAL_CHECKIN' && isRenderableCoordinate(item)),
     [footprints],
   )
-  const segments = useMemo(() => buildFootprintSegments(footprints), [footprints])
-  const viewportPoints = useMemo(() => selectFootprintViewportPoints(segments, checkins), [segments, checkins])
+  const visitGroups = useMemo(() => mergeVisits(footprints), [footprints])
+  const { routes, routeFootprints } = useMemo(() => buildTransportRoutes(footprints, legs), [footprints, legs])
+  const segments = useMemo(
+    () => buildFootprintSegments(routeFootprints).filter((segment) => !isSingleFastPoint(segment)),
+    [routeFootprints],
+  )
+  // 取景包含打卡和到访，不包含飞行和火车，否则国际航班会把城市地图缩得过小。
+  const viewportPoints = useMemo(
+    () => selectFootprintViewportPoints(segments, [...checkins, ...visitGroups.flat()]),
+    [segments, checkins, visitGroups],
+  )
 
   return (
     <MapContainer center={DEFAULT_CENTER} zoom={2} className="h-full w-full" zoomControl={false}>
@@ -164,8 +207,29 @@ function FootprintMap({ footprints, showGpsPoints }) {
       />
       <MapViewport points={viewportPoints} />
 
+      <TransportLayers routes={routes} />
       <FootprintLayers segments={segments} checkins={checkins} showGpsPoints={showGpsPoints} />
+      <VisitLayers groups={visitGroups} />
     </MapContainer>
+  )
+}
+
+function VisitPopup({ visits }) {
+  const address = visits.find((visit) => visit.address)?.address
+  return (
+    <div className="min-w-40 font-sans text-sm text-slate-700">
+      <p className="font-semibold">{visits[0].locationName || '未命名地点'}</p>
+      {address && <p className="mt-1 text-xs text-slate-500">{address}</p>}
+      <ul className="mt-2 max-h-40 space-y-1 overflow-y-auto text-xs text-slate-600">
+        {visits.map((visit) => (
+          <li key={visit.uuid}>
+            {formatDate(visit.occurredAt)} {formatTime(visit.occurredAt)}
+            {visit.endedAt ? ` - ${formatTime(visit.endedAt)}` : ' 到达'}
+          </li>
+        ))}
+      </ul>
+      <p className="mt-2 text-[11px] text-slate-400">由其他 App 识别并导入，不是手动打卡。</p>
+    </div>
   )
 }
 
@@ -185,6 +249,7 @@ export default function FootprintPage() {
   const [trips, setTrips] = useState([])
   const [selectedTripUuid, setSelectedTripUuid] = useState(null)
   const [footprints, setFootprints] = useState([])
+  const [allLegs, setAllLegs] = useState([])
   const [loadingTrips, setLoadingTrips] = useState(true)
   const [loadingMap, setLoadingMap] = useState(false)
   const [error, setError] = useState('')
@@ -196,8 +261,9 @@ export default function FootprintPage() {
       setLoadingTrips(true)
       setError('')
       try {
-        const response = await tripApi.list()
+        const [response, legResponse] = await Promise.all([tripApi.list(), transportApi.list()])
         if (!active) return
+        setAllLegs(legResponse.data ?? [])
         const nextTrips = response.data ?? []
         setTrips(nextTrips)
         // 如果存在进行中行程，优先作为地图的初始上下文；否则读取最新一条行程。
@@ -238,6 +304,8 @@ export default function FootprintPage() {
   const selectedTrip = trips.find((trip) => trip.uuid === selectedTripUuid)
   const automaticCount = footprints.filter((item) => item.footprintType === 'AUTO_GPS').length
   const checkinCount = footprints.filter((item) => item.footprintType === 'MANUAL_CHECKIN').length
+  const visitCount = footprints.filter((item) => item.footprintType === 'VISIT').length
+  const legs = useMemo(() => allLegs.filter((leg) => leg.tripUuid === selectedTripUuid), [allLegs, selectedTripUuid])
 
   return (
     <div className="app-page min-h-screen">
@@ -256,7 +324,7 @@ export default function FootprintPage() {
           </aside>
 
           <section className="relative min-h-[460px] overflow-hidden bg-slate-100">
-            <FootprintMap footprints={footprints} showGpsPoints={showGpsPoints} />
+            <FootprintMap footprints={footprints} legs={legs} showGpsPoints={showGpsPoints} />
             <div className="absolute left-4 top-4 z-[500] max-w-[calc(100%-2rem)] border border-white/80 bg-white/95 px-4 py-3 shadow-lg backdrop-blur" style={{ borderRadius: 8 }}>
               <div className="flex items-start gap-4">
                 <div className="min-w-0">
@@ -268,6 +336,8 @@ export default function FootprintPage() {
               <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-2 text-xs text-slate-600">
                 <span><i className="mr-1 inline-block h-2 w-2 rounded-full bg-violet-500" />轨迹 {automaticCount}</span>
                 <span><i className="mr-1 inline-block h-2 w-2 rounded-full bg-rose-500" />打卡 {checkinCount}</span>
+                {visitCount > 0 && <span><i className="mr-1 inline-block h-2 w-2 rounded-full bg-amber-600" />到访 {visitCount}</span>}
+                {legs.length > 0 && <span><i className="mr-1 inline-block h-2 w-2 rounded-full bg-teal-700" />交通 {legs.length}</span>}
                 <label className="inline-flex cursor-pointer items-center gap-1.5 text-slate-600">
                   <input type="checkbox" checked={showGpsPoints} onChange={(event) => setShowGpsPoints(event.target.checked)} className="h-3.5 w-3.5 accent-violet-600" />
                   显示 GPS 点
@@ -276,7 +346,7 @@ export default function FootprintPage() {
             </div>
 
             {loadingMap && <div className="absolute inset-0 z-[600] flex items-center justify-center bg-white/50 backdrop-blur-[1px]"><div className="rounded-md bg-white px-3 py-2 text-sm text-slate-600 shadow-sm">正在绘制足迹...</div></div>}
-            {!loadingMap && selectedTrip && !footprints.length && !error && <div className="absolute inset-0 z-[500] flex items-center justify-center px-6 text-center"><div className="bg-white/90 px-5 py-4 text-sm leading-6 text-slate-500 shadow-sm" style={{ borderRadius: 8 }}>这个行程还没有已同步的足迹或打卡记录。</div></div>}
+            {!loadingMap && selectedTrip && !footprints.length && !legs.length && !error && <div className="absolute inset-0 z-[500] flex items-center justify-center px-6 text-center"><div className="bg-white/90 px-5 py-4 text-sm leading-6 text-slate-500 shadow-sm" style={{ borderRadius: 8 }}>这个行程还没有已同步的足迹或打卡记录。</div></div>}
             {error && <div className="absolute bottom-4 left-4 right-4 z-[600] border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700 shadow-sm" style={{ borderRadius: 8 }}>{error}</div>}
           </section>
         </section>
