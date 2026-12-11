@@ -77,4 +77,6 @@ def planner_spec(tools: ToolRegistry) -> AgentSpec:
         role="planner",
         description="读取授权的个人旅行事实，协调规划并生成待用户确认的候选。",
         allowed_tools=tools.names | {"search_personal_knowledge"},
+        # 规划回答完成后还要提取结构化行程，给两次模型调用留足总时限。
+        timeout_seconds=240,
     )

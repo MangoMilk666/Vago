@@ -521,10 +521,15 @@ def _build_preparation(
 ) -> AgentRuntimePreparation:
     """将本轮查询结果转为 Prompt Context 与最终准备事件。"""
     context = _to_context_preview(state)
+    failed_tools = [event.get("tool") for event in events if event.get("type") == "tool.failed"]
+    personal_context = format_context_for_agent(context)
+    # 如果领域读取失败，明确告诉回答模型该资料未知，不能据此断言没有记录。
+    if failed_tools:
+        personal_context += "\n【本轮读取失败的工具】" + "、".join(tool for tool in failed_tools if tool) + "。对应资料未知，不得回答为零条或无记录。"
     events.append(_event("agent.status", "已完成上下文整理，正在生成旅行建议", trace_id=trace_id))
     return AgentRuntimePreparation(
         trace_id=trace_id,
-        personal_context=format_context_for_agent(context),
+        personal_context=personal_context,
         context_labels=context.labels,
         events=events,
         allow_rag_search=allow_rag_search,
