@@ -206,12 +206,12 @@ struct TravelMapCanvas: View {
         StrokeStyle(lineWidth: lineWidth, lineCap: zoomTier == .overview ? .butt : .round, lineJoin: .round)
     }
 
-    private func color(for line: FootprintLine) -> Color {
-        switch coloring {
-        case .time:
-            theme.routeColor(step: line.colorIndex, of: FootprintTrackDrawing.timeColorCount, for: colorScheme)
-        case .speed:
-            FootprintSpeedLevel.allCases[line.colorIndex].color
+    private func color(for line: FootprintColoredLine) -> Color {
+        switch line.color {
+        case .time(let step):
+            theme.routeColor(step: step, of: FootprintTrackDrawing.timeColorCount, for: colorScheme)
+        case .speed(let level):
+            level.color
         }
     }
 

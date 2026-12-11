@@ -147,7 +147,7 @@ final class FootprintTrackTests: XCTestCase {
         let overview = FootprintTrackDrawing(tracks: [track], metersPerPoint: 256, coloring: .time)
 
         XCTAssertGreaterThan(street.outlines[0].coordinates.count, overview.outlines[0].coordinates.count)
-        XCTAssertEqual(street.lines.map(\.colorIndex), Array(0..<FootprintTrackDrawing.timeColorCount))
+        XCTAssertEqual(street.lines.map(\.color), (0..<FootprintTrackDrawing.timeColorCount).map { .time(step: $0) })
         for (line, next) in zip(street.lines, street.lines.dropFirst()) {
             XCTAssertEqual(line.coordinates.last?.longitude, next.coordinates.first?.longitude)
         }
@@ -160,8 +160,8 @@ final class FootprintTrackTests: XCTestCase {
 
         let drawing = FootprintTrackDrawing(tracks: [try track(walking + driving)], metersPerPoint: 2, coloring: .speed)
 
-        XCTAssertEqual(drawing.lines.first?.colorIndex, FootprintSpeedLevel.walking.rawValue)
-        XCTAssertEqual(drawing.lines.last?.colorIndex, FootprintSpeedLevel.driving.rawValue)
+        XCTAssertEqual(drawing.lines.first?.color, .speed(.walking))
+        XCTAssertEqual(drawing.lines.last?.color, .speed(.driving))
     }
 
     /// 测试：缩小地图后挨在一起的停留合并成一个圆点，停留次数不丢失。

@@ -19,7 +19,7 @@ enum FootprintLineColoring: String, CaseIterable, Identifiable {
 }
 
 /// 按速度分档；档位是根据速度推断的，不代表已确认的交通方式。
-enum FootprintSpeedLevel: Int, CaseIterable {
+enum FootprintSpeedLevel: CaseIterable {
     case walking
     case cycling
     case driving
@@ -35,11 +35,23 @@ enum FootprintSpeedLevel: Int, CaseIterable {
     }
 }
 
-/// 地图上的一条折线；colorIndex 的含义由 FootprintLineColoring 决定。
+/// 地图上的一条折线，颜色由所在图层统一决定。
 struct FootprintLine: Identifiable {
     let id: String
     let coordinates: [CLLocationCoordinate2D]
-    var colorIndex = 0
+}
+
+/// 线条颜色的含义。切换着色方式时界面会先于线条刷新，因此每条线自带含义，不依赖当前的菜单选项。
+enum FootprintLineColor: Equatable {
+    case time(step: Int)
+    case speed(FootprintSpeedLevel)
+}
+
+/// 按时间或速度分色后的一条折线。
+struct FootprintColoredLine: Identifiable {
+    let id: String
+    let coordinates: [CLLocationCoordinate2D]
+    let color: FootprintLineColor
 }
 
 /// 当前缩放下挨得太近的停留合并成一个圆点，避免互相遮挡。
@@ -56,7 +68,7 @@ struct FootprintTrackDrawing {
     static let timeColorCount = 6
 
     var outlines: [FootprintLine] = []
-    var lines: [FootprintLine] = []
+    var lines: [FootprintColoredLine] = []
     var inferredLines: [FootprintLine] = []
     var stayMarkers: [FootprintStayMarker] = []
     var isolatedPoints: [FootprintLine] = []
@@ -92,10 +104,10 @@ struct FootprintTrackDrawing {
             case .speed: Self.speedRuns(length: length, path: shape.path)
             }
             for (index, piece) in Self.split(shape.points, runs: runs).enumerated() {
-                lines.append(FootprintLine(
+                lines.append(FootprintColoredLine(
                     id: "\(shape.id)-\(index)",
                     coordinates: piece.points.map(plane.coordinate(for:)),
-                    colorIndex: piece.color
+                    color: piece.color
                 ))
             }
             travelled += length
@@ -162,13 +174,13 @@ struct FootprintTrackDrawing {
     /// 一段连续相同的颜色；end 是从路线起点算起的距离，单位米。
     private struct ColorRun {
         var end: Double
-        let color: Int
+        let color: FootprintLineColor
     }
 
     /// 整个行程按走过的距离平均分成几档颜色；travelled 是这条路线之前已经画过的距离。
     private static func timeRuns(travelled: Double, totalLength: Double) -> [ColorRun] {
-        (0..<timeColorCount).map { color in
-            ColorRun(end: totalLength * Double(color + 1) / Double(timeColorCount) - travelled, color: color)
+        (0..<timeColorCount).map { step in
+            ColorRun(end: totalLength * Double(step + 1) / Double(timeColorCount) - travelled, color: .time(step: step))
         }
         .filter { $0.end > 0 }
     }
@@ -182,7 +194,7 @@ struct FootprintTrackDrawing {
         var position = 0.0
         for (edge, speed) in zip(edges, path.edgeSpeeds) {
             position += edge * scale
-            let color = FootprintSpeedLevel(metersPerSecond: speed).rawValue
+            let color = FootprintLineColor.speed(FootprintSpeedLevel(metersPerSecond: speed))
             if runs.last?.color == color {
                 runs[runs.count - 1].end = position
             } else {
@@ -193,9 +205,12 @@ struct FootprintTrackDrawing {
     }
 
     /// 在颜色变化的准确位置切开线条。笔直路段抽稀后只剩一条长边，也能在边的中间换色。
-    private static func split(_ points: [CGPoint], runs: [ColorRun]) -> [(points: [CGPoint], color: Int)] {
+    private static func split(
+        _ points: [CGPoint],
+        runs: [ColorRun]
+    ) -> [(points: [CGPoint], color: FootprintLineColor)] {
         guard let firstRun = runs.first else { return [] }
-        var result: [(points: [CGPoint], color: Int)] = [([points[0]], firstRun.color)]
+        var result: [(points: [CGPoint], color: FootprintLineColor)] = [([points[0]], firstRun.color)]
         var runIndex = 0
         var position = 0.0
         for (start, end) in zip(points, points.dropFirst()) {
