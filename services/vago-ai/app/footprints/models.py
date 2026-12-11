@@ -5,7 +5,7 @@
 
 from datetime import datetime
 
-from sqlalchemy import DateTime, Float, String, Text, UniqueConstraint
+from sqlalchemy import DateTime, Double, Float, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.database import Base
@@ -31,10 +31,10 @@ class TravelFootprint(Base):
     trip_uuid: Mapped[str] = mapped_column(String(32), index=True, nullable=False)
     # AUTO_GPS 或 MANUAL_CHECKIN，决定采样规则和地图展示语义。
     footprint_type: Mapped[str] = mapped_column(String(24), nullable=False)
-    # WGS-84 纬度。
-    latitude: Mapped[float] = mapped_column(Float, nullable=False)
+    # WGS-84 纬度。经纬度必须用 DOUBLE：MySQL 的 FLOAT 读回时只有 6 位有效数字，会偏移几十米。
+    latitude: Mapped[float] = mapped_column(Double, nullable=False)
     # WGS-84 经度。
-    longitude: Mapped[float] = mapped_column(Float, nullable=False)
+    longitude: Mapped[float] = mapped_column(Double, nullable=False)
     # 自动 GPS 可携带水平精度；手动打卡允许为空。
     accuracy_m: Mapped[float | None] = mapped_column(Float)
     # 自动 GPS 可携带速度；手动打卡允许为空。

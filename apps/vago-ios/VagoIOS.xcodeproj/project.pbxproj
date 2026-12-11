@@ -6,6 +6,10 @@
 	objectVersion = 77;
 	objects = {
 
+/* Begin PBXBuildFile section */
+		A10000000000000000000028 /* SwiftSimplify in Frameworks */ = {isa = PBXBuildFile; productRef = A10000000000000000000027 /* SwiftSimplify */; };
+/* End PBXBuildFile section */
+
 /* Begin PBXContainerItemProxy section */
 		A10000000000000000000021 /* PBXContainerItemProxy */ = {
 			isa = PBXContainerItemProxy;
@@ -39,6 +43,7 @@
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				A10000000000000000000028 /* SwiftSimplify in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -89,6 +94,9 @@
 				A10000000000000000000002 /* VagoIOS */,
 			);
 			name = VagoIOS;
+			packageProductDependencies = (
+				A10000000000000000000027 /* SwiftSimplify */,
+			);
 			productName = VagoIOS;
 			productReference = A10000000000000000000001 /* VagoIOS.app */;
 			productType = "com.apple.product-type.application";
@@ -142,6 +150,9 @@
 				"zh-Hans",
 			);
 			mainGroup = A10000000000000000000004;
+			packageReferences = (
+				A10000000000000000000026 /* XCRemoteSwiftPackageReference "SwiftSimplify" */,
+			);
 			preferredProjectObjectVersion = 77;
 			productRefGroup = A10000000000000000000005 /* Products */;
 			projectDirPath = "";
@@ -325,6 +336,25 @@
 			defaultConfigurationName = Release;
 		};
 /* End XCConfigurationList section */
+
+/* Begin XCRemoteSwiftPackageReference section */
+		A10000000000000000000026 /* XCRemoteSwiftPackageReference "SwiftSimplify" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/malcommac/SwiftSimplify.git";
+			requirement = {
+				kind = exactVersion;
+				version = 1.1.1;
+			};
+		};
+/* End XCRemoteSwiftPackageReference section */
+
+/* Begin XCSwiftPackageProductDependency section */
+		A10000000000000000000027 /* SwiftSimplify */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = A10000000000000000000026 /* XCRemoteSwiftPackageReference "SwiftSimplify" */;
+			productName = SwiftSimplify;
+		};
+/* End XCSwiftPackageProductDependency section */
 	};
 	rootObject = A10000000000000000000010 /* Project object */;
 }

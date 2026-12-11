@@ -1,0 +1,15 @@
+{
+  "originHash" : "a9015e82f218d86430f8def89e549fcc5d90328d9dbde99c9016fb40558d8929",
+  "pins" : [
+    {
+      "identity" : "swiftsimplify",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/malcommac/SwiftSimplify.git",
+      "state" : {
+        "revision" : "d4cbe1889c7b650b4753d1ec681e9967588995f7",
+        "version" : "1.1.1"
+      }
+    }
+  ],
+  "version" : 3
+}

@@ -99,29 +99,6 @@ final class FootprintGeometryTests: XCTestCase {
         XCTAssertEqual(segments[0].locations.map(\.stableKey), ["older", "middle", "newer"])
     }
 
-    func testSmoothingFallsBackForSharpTurnAndSparseEdge() {
-        let corner = [coordinate(northMeters: 0, eastMeters: 0), coordinate(northMeters: 20, eastMeters: 0), coordinate(northMeters: 20, eastMeters: 20)]
-        let sparse = [coordinate(northMeters: 0, eastMeters: 0), coordinate(northMeters: 200, eastMeters: 0), coordinate(northMeters: 220, eastMeters: 0)]
-        let smallLoop = [
-            coordinate(northMeters: 0, eastMeters: 0),
-            coordinate(northMeters: 20, eastMeters: 0),
-            coordinate(northMeters: 20, eastMeters: 20),
-            coordinate(northMeters: 0, eastMeters: 20),
-            coordinate(northMeters: 0, eastMeters: 0),
-        ]
-        let gentleWalk = [
-            coordinate(northMeters: 0, eastMeters: 0),
-            coordinate(northMeters: 20, eastMeters: 0),
-            coordinate(northMeters: 40, eastMeters: 3),
-            coordinate(northMeters: 60, eastMeters: 8),
-        ]
-
-        XCTAssertEqual(FootprintRouteBuilder.smooth(corner).count, corner.count)
-        XCTAssertEqual(FootprintRouteBuilder.smooth(sparse).count, sparse.count)
-        XCTAssertEqual(FootprintRouteBuilder.smooth(smallLoop).count, smallLoop.count)
-        XCTAssertGreaterThan(FootprintRouteBuilder.smooth(gentleWalk).count, gentleWalk.count)
-    }
-
     @MainActor
     func testLocalPointRemainsVisibleUntilRemoteSnapshotTakesOver() throws {
         let userUuid = "footprint-test-\(UUID().uuidString)"
@@ -224,7 +201,7 @@ final class FootprintGeometryTests: XCTestCase {
         XCTAssertTrue(visible.contains("second-end"))
     }
 
-    func testLineSimplificationDoesNotRemovePointsUsedForContinuity() {
+    func testNearbyPointsStayInSegmentForContinuity() {
         let points = [
             point("start", northMeters: 0, minute: 0, segment: "same"),
             point("checkin", northMeters: 1, minute: 1, segment: "same", kind: .manualCheckin),
@@ -236,9 +213,6 @@ final class FootprintGeometryTests: XCTestCase {
 
         XCTAssertEqual(segments.count, 1)
         XCTAssertEqual(segments[0].locations.map(\.stableKey), ["start", "checkin", "nearby", "last"])
-        let line = FootprintRouteBuilder.lineCoordinates(from: segments[0].locations)
-        XCTAssertEqual(line.count, 3)
-        XCTAssertEqual(line[1].latitude, points[1].latitude)
     }
 
     private func point(
@@ -266,10 +240,6 @@ final class FootprintGeometryTests: XCTestCase {
             locationName: nil,
             note: nil
         )
-    }
-
-    private func coordinate(northMeters: Double, eastMeters: Double) -> CLLocationCoordinate2D {
-        CLLocationCoordinate2D(latitude: northMeters / 111_320, longitude: eastMeters / 111_320)
     }
 
     private func projected(_ coordinate: CLLocationCoordinate2D, scale: CGFloat) -> CGPoint {

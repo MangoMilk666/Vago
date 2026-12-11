@@ -21,7 +21,7 @@ Vago 的原生 iOS 基础客户端。它使用 **Swift + SwiftUI**，直接调�
 
 ## 开始前准备
 
-需要 macOS 和 Xcode 26（项目最低部署版本为 iOS 17）。不需要 CocoaPods、Swift Package Manager 或额外的第三方依赖。
+需要 macOS 和 Xcode 26（项目最低部署版本为 iOS 17）。不需要 CocoaPods。首次打开项目时，Xcode 会通过 Swift Package Manager 下载折线简化库 SwiftSimplify 1.1.1，需要能访问 GitHub。
 
 1. 启动 FastAPI：进入 `services/vago-ai` 后，使用项目现有虚拟环境启动服务。
 2. 确认 `GET http://127.0.0.1:8000/health` 可访问。

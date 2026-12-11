@@ -10,17 +10,10 @@ struct FootprintSegment: Identifiable {
     var coordinates: [CLLocationCoordinate2D] {
         locations.map { CLLocationCoordinate2D(latitude: $0.latitude, longitude: $0.longitude) }
     }
-
-    var smoothedCoordinates: [CLLocationCoordinate2D] {
-        FootprintRouteBuilder.smooth(FootprintRouteBuilder.lineCoordinates(from: locations))
-    }
 }
 
-/// 将服务端返回的离散 GPS 采样整理为可阅读的个人旅行路线。
+/// 将服务端返回的离散 GPS 采样切成可信的连续段；画线形状由 FootprintTrackBuilder 处理。
 enum FootprintRouteBuilder {
-    // 线条显示可略去相近顶点；可信连接仍逐点检查完整足迹。
-    static let minimumLineVertexDistanceMeters: CLLocationDistance = 15
-
     // 两端使用相同阈值，避免弱信号长缺口、停止重启或城市跳跃被误画成连续路线。
     private static let maximumSparseGap: TimeInterval = 20 * 60
     private static let maximumDistanceAcrossSparseGapMeters: CLLocationDistance = 1_000
@@ -28,9 +21,6 @@ enum FootprintRouteBuilder {
     private static let maximumContinuousDistanceMeters: CLLocationDistance = 5_000
     private static let maximumTrustedAccuracyMeters: CLLocationAccuracy = 100
     private static let maximumLikelyContinuousSpeedMetersPerSecond: CLLocationSpeed = 55
-    private static let maximumSmoothEdgeMeters: CLLocationDistance = 120
-    private static let maximumSmoothTurnDegrees: Double = 65
-    private static let maximumSmoothDeviationMeters: CLLocationDistance = 5
 
     static func segments(from locations: [FootprintDisplayPoint]) -> [FootprintSegment] {
         // 保留质量差或坐标无效的时间位置作为断线信号，不能先过滤后把它两侧的样本直接连上。
@@ -74,30 +64,6 @@ enum FootprintRouteBuilder {
         return results
     }
 
-    /// 只简化线条的显示顶点；段首尾、手动打卡和明确转角仍沿用原始位置。
-    static func lineCoordinates(from locations: [FootprintDisplayPoint]) -> [CLLocationCoordinate2D] {
-        guard locations.count > 2 else { return locations.map(coordinate(for:)) }
-        var selected = [locations[0]]
-        for index in 1..<(locations.count - 1) {
-            let location = locations[index]
-            let previous = locations[index - 1]
-            let next = locations[index + 1]
-            let isTurn = turnAngle(
-                previous: coordinate(for: previous),
-                vertex: coordinate(for: location),
-                next: coordinate(for: next)
-            ) > maximumSmoothTurnDegrees
-            // 手动打卡是路线事实顶点；自动点只有足够远或形成转角时才需要画进线条。
-            if location.kind == .manualCheckin
-                || isTurn
-                || distance(from: selected[selected.count - 1], to: location) >= minimumLineVertexDistanceMeters {
-                selected.append(location)
-            }
-        }
-        selected.append(locations[locations.count - 1])
-        return selected.map(coordinate(for:))
-    }
-
     /// 自动取景围住可信路线点与有效手动打卡；低质量 GPS 仍用于分段，但不拉远镜头。
     static func viewportLocations(
         from segments: [FootprintSegment],
@@ -108,26 +74,6 @@ enum FootprintRouteBuilder {
             locationsByKey[location.stableKey] = location
         }
         return locationsByKey.values.sorted { $0.stableKey < $1.stableKey }
-    }
-
-    /// 只对平缓、密集且插值偏离受限的路线使用 Catmull-Rom；其余退回原始圆角折线。
-    static func smooth(_ coordinates: [CLLocationCoordinate2D]) -> [CLLocationCoordinate2D] {
-        guard coordinates.count >= 3 else { return coordinates }
-        guard isSafeToSmooth(coordinates) else { return coordinates }
-        var result: [CLLocationCoordinate2D] = [coordinates[0]]
-        // 每一段曲线通常由前后 4 个点共同决定
-        for index in 0..<(coordinates.count - 1) {
-            let p0 = coordinates[max(index - 1, 0)]
-            let p1 = coordinates[index]
-            let p2 = coordinates[index + 1]
-            let p3 = coordinates[min(index + 2, coordinates.count - 1)]
-            // 每段插入三个中间点；这是纯展示插值，不承担道路匹配或导航语义。
-            for step in 1...4 {
-                let t = Double(step) / 4
-                result.append(catmullRom(p0: p0, p1: p1, p2: p2, p3: p3, t: t))
-            }
-        }
-        return result
     }
 
     private static func makeSegment(_ locations: [FootprintDisplayPoint]) -> FootprintSegment {
@@ -175,10 +121,6 @@ enum FootprintRouteBuilder {
             .distance(from: CLLocation(latitude: rhs.latitude, longitude: rhs.longitude))
     }
 
-    private static func coordinate(for location: FootprintDisplayPoint) -> CLLocationCoordinate2D {
-        CLLocationCoordinate2D(latitude: location.latitude, longitude: location.longitude)
-    }
-
     private static func hasExplicitSegmentBoundary(_ previous: FootprintDisplayPoint, _ next: FootprintDisplayPoint) -> Bool {
         // 分支条件：两个历史点都没有段标识时继续使用旧的时间/距离推断；只要一侧有标识且不同就保守断开。
         previous.trackingSegmentUuid != nil || next.trackingSegmentUuid != nil
@@ -199,105 +141,6 @@ enum FootprintRouteBuilder {
         let hasReportedImpossibleSpeed = max(previous.speedMps ?? 0, next.speedMps ?? 0) > maximumLikelyContinuousSpeedMetersPerSecond
         // 分支条件：推算或设备上报速度超过约 198 km/h 时，不将其解释为可信步行/旅行轨迹。
         return impliedSpeed > maximumLikelyContinuousSpeedMetersPerSecond || hasReportedImpossibleSpeed
-    }
-
-    private static func isSafeToSmooth(_ coordinates: [CLLocationCoordinate2D]) -> Bool {
-        for index in 1..<(coordinates.count - 1) {
-            let previous = coordinates[index - 1]
-            let vertex = coordinates[index]
-            let next = coordinates[index + 1]
-            let incomingDistance = coordinateDistance(previous, vertex)
-            let outgoingDistance = coordinateDistance(vertex, next)
-            // 分支条件：有稀疏长边或急转时保留原始折线，避免插值切角、过冲或抹掉小环路。
-            if incomingDistance > maximumSmoothEdgeMeters || outgoingDistance > maximumSmoothEdgeMeters
-                || turnAngle(previous: previous, vertex: vertex, next: next) > maximumSmoothTurnDegrees {
-                return false
-            }
-        }
-
-        for index in 0..<(coordinates.count - 1) {
-            let p0 = coordinates[max(index - 1, 0)]
-            let p1 = coordinates[index]
-            let p2 = coordinates[index + 1]
-            let p3 = coordinates[min(index + 2, coordinates.count - 1)]
-            let edgeLength = coordinateDistance(p1, p2)
-            let allowedDeviation = min(maximumSmoothDeviationMeters, edgeLength * 0.15)
-            for step in 1...3 {
-                let candidate = catmullRom(p0: p0, p1: p1, p2: p2, p3: p3, t: Double(step) / 4)
-                // 分支条件：插值点离原始足迹点连线超过容差时回退，原始坐标始终不被改写。
-                if distance(candidate, fromSegmentStart: p1, to: p2) > allowedDeviation { return false }
-            }
-        }
-        return true
-    }
-
-    private static func coordinateDistance(_ lhs: CLLocationCoordinate2D, _ rhs: CLLocationCoordinate2D) -> CLLocationDistance {
-        CLLocation(latitude: lhs.latitude, longitude: lhs.longitude)
-            .distance(from: CLLocation(latitude: rhs.latitude, longitude: rhs.longitude))
-    }
-
-    private static func turnAngle(
-        previous: CLLocationCoordinate2D,
-        vertex: CLLocationCoordinate2D,
-        next: CLLocationCoordinate2D
-    ) -> Double {
-        let latitudeScale = 111_320.0
-        let longitudeScale = latitudeScale * cos(vertex.latitude * .pi / 180)
-        let incoming = CLLocationCoordinate2D(
-            latitude: (vertex.latitude - previous.latitude) * latitudeScale,
-            longitude: (vertex.longitude - previous.longitude) * longitudeScale
-        )
-        let outgoing = CLLocationCoordinate2D(
-            latitude: (next.latitude - vertex.latitude) * latitudeScale,
-            longitude: (next.longitude - vertex.longitude) * longitudeScale
-        )
-        let incomingLength = hypot(incoming.latitude, incoming.longitude)
-        let outgoingLength = hypot(outgoing.latitude, outgoing.longitude)
-        guard incomingLength > 0, outgoingLength > 0 else { return 180 }
-        let dotProduct = incoming.latitude * outgoing.latitude + incoming.longitude * outgoing.longitude
-        let cosine = min(1, max(-1, dotProduct / (incomingLength * outgoingLength)))
-        return acos(cosine) * 180 / .pi
-    }
-
-    private static func distance(
-        _ point: CLLocationCoordinate2D,
-        fromSegmentStart start: CLLocationCoordinate2D,
-        to end: CLLocationCoordinate2D
-    ) -> CLLocationDistance {
-        let latitudeScale = 111_320.0
-        let longitudeScale = latitudeScale * cos(start.latitude * .pi / 180)
-        let startX = start.longitude * longitudeScale
-        let startY = start.latitude * latitudeScale
-        let endX = end.longitude * longitudeScale
-        let endY = end.latitude * latitudeScale
-        let pointX = point.longitude * longitudeScale
-        let pointY = point.latitude * latitudeScale
-        let deltaX = endX - startX
-        let deltaY = endY - startY
-        let lengthSquared = deltaX * deltaX + deltaY * deltaY
-        guard lengthSquared > 0 else { return hypot(pointX - startX, pointY - startY) }
-        let projection = min(1, max(0, ((pointX - startX) * deltaX + (pointY - startY) * deltaY) / lengthSquared))
-        let nearestX = startX + projection * deltaX
-        let nearestY = startY + projection * deltaY
-        return hypot(pointX - nearestX, pointY - nearestY)
-    }
-    /// 计算Catmull-Rom 插值，用于平滑的曲线渲染
-    private static func catmullRom(
-        p0: CLLocationCoordinate2D,
-        p1: CLLocationCoordinate2D,
-        p2: CLLocationCoordinate2D,
-        p3: CLLocationCoordinate2D,
-        t: Double
-    ) -> CLLocationCoordinate2D {
-        let t2 = t * t
-        let t3 = t2 * t
-        func interpolate(_ a: Double, _ b: Double, _ c: Double, _ d: Double) -> Double {
-            0.5 * ((2 * b) + (-a + c) * t + (2 * a - 5 * b + 4 * c - d) * t2 + (-a + 3 * b - 3 * c + d) * t3)
-        }
-        return CLLocationCoordinate2D(
-            latitude: interpolate(p0.latitude, p1.latitude, p2.latitude, p3.latitude),
-            longitude: interpolate(p0.longitude, p1.longitude, p2.longitude, p3.longitude)
-        )
     }
 }
 

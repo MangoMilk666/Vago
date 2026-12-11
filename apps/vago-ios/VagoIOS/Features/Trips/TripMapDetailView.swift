@@ -10,7 +10,7 @@ struct TripMapDetailView: View {
     @State private var errorMessage = ""
     @State private var isShowingCachedData = false
     // 仅控制自动 GPS 圆点图层；轨迹折线与手动打卡标记始终保留。
-    @State private var areFootprintSamplesVisible = true
+    @State private var areFootprintSamplesVisible = false
     private let client = APIClient()
 
     var body: some View {
@@ -60,10 +60,10 @@ struct TripMapDetailView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
-                Button { areFootprintSamplesVisible.toggle() } label: {
-                    Image(systemName: areFootprintSamplesVisible ? "circle.grid.2x2.fill" : "circle.grid.2x2")
-                }
-                .accessibilityLabel(areFootprintSamplesVisible ? "隐藏自动 GPS 采样点" : "显示自动 GPS 采样点")
+                FootprintLayerMenu(
+                    areFootprintSamplesVisible: areFootprintSamplesVisible,
+                    onToggleFootprintSamples: { areFootprintSamplesVisible.toggle() }
+                )
             }
             ToolbarItem(placement: .topBarTrailing) {
                 Button { Task { await load() } } label: { Image(systemName: "arrow.clockwise") }

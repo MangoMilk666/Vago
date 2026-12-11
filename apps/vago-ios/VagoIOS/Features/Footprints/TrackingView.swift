@@ -43,7 +43,7 @@ struct TrackingView: View {
     // 每次点击定位按钮递增，Canvas 据此恢复跟随模式；不是位置数据本身。
     @State private var locateRequestID = 0
     // 采样点过密时可仅查看平滑轨迹；该开关不影响打卡标记或服务端数据。
-    @State private var areFootprintSamplesVisible = true
+    @State private var areFootprintSamplesVisible = false
     // 保存提示的异步任务，以便连续打卡或离开页面时取消旧的三秒计时。
     @State private var messageDismissTask: Task<Void, Never>?
     private let client = APIClient()

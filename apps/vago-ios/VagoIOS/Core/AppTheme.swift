@@ -52,6 +52,43 @@ enum AppTheme: String, CaseIterable, Identifiable {
 
     var route: Color { accent }
 
+    /// 按时间着色时第 step 档的颜色：越晚走过的路线与底图的反差越大。
+    func routeColor(step: Int, of count: Int, for scheme: ColorScheme) -> Color {
+        // 浅色底图上由浅变深，深色底图上由深变浅。
+        let (start, end) = scheme == .dark ? (routeDeepRGB, routeLightRGB) : (routeLightRGB, routeDeepRGB)
+        let progress = count > 1 ? Double(step) / Double(count - 1) : 1
+        return Color(
+            red: start.red + (end.red - start.red) * progress,
+            green: start.green + (end.green - start.green) * progress,
+            blue: start.blue + (end.blue - start.blue) * progress
+        )
+    }
+
+    /// 描边与底图同明暗，把路线和道路、水面分开。
+    func routeOutline(for scheme: ColorScheme) -> Color {
+        (scheme == .dark ? Color.black : Color.white).opacity(0.85)
+    }
+
+    private typealias RGB = (red: Double, green: Double, blue: Double)
+
+    private var routeLightRGB: RGB {
+        switch self {
+        case .indigo: (0.58, 0.67, 0.98)
+        case .ocean: (0.38, 0.78, 0.84)
+        case .forest: (0.49, 0.78, 0.56)
+        case .sunset: (0.97, 0.69, 0.44)
+        }
+    }
+
+    private var routeDeepRGB: RGB {
+        switch self {
+        case .indigo: (0.35, 0.34, 0.84)
+        case .ocean: (0.00, 0.41, 0.55)
+        case .forest: (0.13, 0.43, 0.32)
+        case .sunset: (0.72, 0.29, 0.23)
+        }
+    }
+
     var checkin: Color {
         switch self {
         case .indigo: Color(red: 0.91, green: 0.36, blue: 0.48)

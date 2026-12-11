@@ -18,6 +18,14 @@ struct TravelMapCanvas: View {
     @State private var cameraMode: CameraMode = .automatic
     @State private var hasInitializedCamera = false
     @State private var routeSegments: [FootprintSegment] = []
+    // 平滑后的路线只随足迹变化；画线内容还会随缩放级别和着色方式变化。
+    @State private var tracks: [FootprintTrack] = []
+    @State private var drawing = FootprintTrackDrawing()
+    @State private var selectedStayID: String?
+    // 以 2 的幂表示每个屏幕点对应多少米；同一级内的小幅缩放不必重新抽稀。
+    @State private var zoomLevel = 2
+    @Environment(\.colorScheme) private var colorScheme
+    @AppStorage(FootprintLayerMenu.coloringStorageKey) private var coloring = FootprintLineColoring.time
     @State private var visibleSampleKeys = Set<String>()
     @State private var visibleWidthMeters: CLLocationDistance = .infinity
     // 自动采样点是路线的辅助信息，固定的小圆点避免盖住主线与打卡标记。
@@ -34,14 +42,10 @@ struct TravelMapCanvas: View {
             GeometryReader { geometry in
             // Map 的闭包是 MapContentBuilder，内部声明的 Marker、Annotation、Polyline 会成为地图叠加物。
             Map(position: $cameraPosition) {
-                // 路线使用完整可信足迹段；自动点的显示筛选绝不改变线几何或段边界。
+                routeContent
+                stayContent
+                // 原始采样点使用未平滑的坐标，便于和路线对照；它的显示筛选不改变路线。
                 ForEach(routeSegments) { segment in
-                    if segment.locations.count > 1 {
-                        MapPolyline(coordinates: segment.smoothedCoordinates)
-                            .stroke(theme.route.opacity(0.22), style: StrokeStyle(lineWidth: 8, lineCap: .round, lineJoin: .round))
-                        MapPolyline(coordinates: segment.smoothedCoordinates)
-                            .stroke(theme.route, style: StrokeStyle(lineWidth: 4, lineCap: .round, lineJoin: .round))
-                    }
                     if areFootprintSamplesVisible {
                         // MapProxy 投影后的屏幕坐标用于稀疏圆点；线路与用户手动打卡图标保持独立。
                         ForEach(segment.locations.filter { $0.kind == .automaticGPS && visibleSampleKeys.contains($0.stableKey) }) { location in
@@ -84,7 +88,8 @@ struct TravelMapCanvas: View {
                     }
                 }
             }
-            .mapStyle(.standard(elevation: .realistic))
+            // 降低底图饱和度并隐藏商户图标，让足迹成为画面主体。
+            .mapStyle(.standard(elevation: .flat, emphasis: .muted, pointsOfInterest: .excludingAll))
             .mapControls {
                 MapCompass()
                 MapScaleView()
@@ -93,8 +98,10 @@ struct TravelMapCanvas: View {
             .onMapCameraChange(frequency: .onEnd) { context in
                 visibleWidthMeters = context.rect.size.width
                     * MKMetersPerMapPointAtLatitude(context.region.center.latitude)
+                updateZoomLevel(mapWidth: geometry.size.width)
                 refreshVisibleSampleKeys(using: proxy, mapSize: geometry.size)
             }
+            .onChange(of: coloring) { _, _ in redrawRoutes() }
             .onAppear {
                 rebuildRoutes()
                 refreshVisibleSampleKeys(using: proxy, mapSize: geometry.size)
@@ -153,6 +160,114 @@ struct TravelMapCanvas: View {
     private func rebuildRoutes() {
         // 将纯计算结果缓存为 State，Map camera 的细小变化不会重复处理整段轨迹。
         routeSegments = FootprintRouteBuilder.segments(from: locations)
+        tracks = routeSegments.map(FootprintTrackBuilder.track(from:))
+        redrawRoutes()
+    }
+
+    private func redrawRoutes() {
+        drawing = FootprintTrackDrawing(tracks: tracks, metersPerPoint: pow(2, Double(zoomLevel)), coloring: coloring)
+    }
+
+    private func updateZoomLevel(mapWidth: CGFloat) {
+        // 如果地图尚未完成布局，宽度为 0，此时无法计算缩放级别。
+        guard mapWidth > 0, visibleWidthMeters.isFinite, visibleWidthMeters > 0 else { return }
+        let level = Int(log2(visibleWidthMeters / mapWidth).rounded())
+        guard level != zoomLevel else { return }
+        zoomLevel = level
+        redrawRoutes()
+    }
+
+    // MARK: - 路线与停留
+
+    private enum ZoomTier {
+        case street
+        case city
+        case overview
+    }
+
+    private var zoomTier: ZoomTier {
+        switch visibleWidthMeters {
+        case ...2_500: .street
+        case ...25_000: .city
+        default: .overview
+        }
+    }
+
+    private var lineWidth: CGFloat {
+        switch zoomTier {
+        case .street: 4
+        case .city: 3
+        case .overview: 2
+        }
+    }
+
+    private var lineStyle: StrokeStyle {
+        // 远景线条半透明，圆头会在分色处重叠出深色点，因此改用平头。
+        StrokeStyle(lineWidth: lineWidth, lineCap: zoomTier == .overview ? .butt : .round, lineJoin: .round)
+    }
+
+    private func color(for line: FootprintLine) -> Color {
+        switch coloring {
+        case .time:
+            theme.routeColor(step: line.colorIndex, of: FootprintTrackDrawing.timeColorCount, for: colorScheme)
+        case .speed:
+            FootprintSpeedLevel.allCases[line.colorIndex].color
+        }
+    }
+
+    /// 停留点、虚线等没有先后含义的元素使用最醒目的一档颜色。
+    private var emphasizedRouteColor: Color {
+        theme.routeColor(step: 1, of: 2, for: colorScheme)
+    }
+
+    @MapContentBuilder
+    private var routeContent: some MapContent {
+        // 先画完全部描边再画主线，避免后一段的描边盖住前一段的路线。
+        if zoomTier != .overview {
+            ForEach(drawing.outlines) { line in
+                MapPolyline(coordinates: line.coordinates)
+                    .stroke(
+                        theme.routeOutline(for: colorScheme),
+                        style: StrokeStyle(lineWidth: lineWidth + 2.5, lineCap: .round, lineJoin: .round)
+                    )
+            }
+        }
+        // 虚线表示中间没有定位记录，直线只是推断的连接。
+        ForEach(drawing.inferredLines) { line in
+            MapPolyline(coordinates: line.coordinates)
+                .stroke(
+                    emphasizedRouteColor.opacity(0.6),
+                    style: StrokeStyle(lineWidth: 2, lineCap: .round, dash: [2, 6])
+                )
+        }
+        ForEach(drawing.lines) { line in
+            MapPolyline(coordinates: line.coordinates)
+                .stroke(color(for: line).opacity(zoomTier == .overview ? 0.7 : 1), style: lineStyle)
+        }
+    }
+
+    @MapContentBuilder
+    private var stayContent: some MapContent {
+        ForEach(drawing.isolatedPoints) { point in
+            Annotation("", coordinate: point.coordinates[0]) {
+                Circle()
+                    .fill(emphasizedRouteColor)
+                    .frame(width: 6, height: 6)
+                    .accessibilityLabel("单个足迹点")
+            }
+        }
+        ForEach(drawing.stayMarkers) { marker in
+            Annotation("", coordinate: marker.coordinate) {
+                FootprintStayDot(
+                    marker: marker,
+                    color: emphasizedRouteColor,
+                    outline: theme.routeOutline(for: colorScheme),
+                    isSelected: selectedStayID == marker.id
+                ) {
+                    selectedStayID = selectedStayID == marker.id ? nil : marker.id
+                }
+            }
+        }
     }
 
     private func refreshVisibleSampleKeys(using proxy: MapProxy, mapSize: CGSize) {
@@ -213,6 +328,58 @@ struct TravelMapCanvas: View {
             from: routeSegments,
             manualCheckins: locations.filter { $0.kind == .manualCheckin }
         )
+    }
+}
+
+/// 停留圆点：停得越久圆点越大，点击后显示到达和离开时间。
+private struct FootprintStayDot: View {
+    let marker: FootprintStayMarker
+    let color: Color
+    let outline: Color
+    let isSelected: Bool
+    let onTap: () -> Void
+
+    var body: some View {
+        Button(action: onTap) {
+            Circle()
+                .fill(color)
+                .overlay(Circle().stroke(outline, lineWidth: 2))
+                .frame(width: diameter, height: diameter)
+                // 圆点很小，扩大可点击范围。
+                .frame(width: 32, height: 32)
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        // 说明文字放在 overlay 中，展开时不会推动圆点偏离停留位置。
+        .overlay(alignment: .bottom) {
+            if isSelected {
+                Text(description)
+                    .font(.caption)
+                    .multilineTextAlignment(.center)
+                    .fixedSize()
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10))
+                    .offset(y: -30)
+            }
+        }
+        .accessibilityLabel("停留：\(description)")
+    }
+
+    private var diameter: CGFloat {
+        // 4 分钟为 8 pt，停留时长每翻一倍增加 1.2 pt，最大 16 pt。
+        let doublings = log2(max(1, marker.totalDuration / FootprintTrackBuilder.minimumStayDuration))
+        return min(16, 8 + 1.2 * doublings)
+    }
+
+    private var description: String {
+        let duration = Duration.seconds(marker.totalDuration)
+            .formatted(.units(allowed: [.days, .hours, .minutes], width: .abbreviated))
+        guard marker.stays.count == 1, let stay = marker.stays.first else {
+            return "停留 \(marker.stays.count) 次，共 \(duration)"
+        }
+        let interval = (stay.arrivedAt..<stay.departedAt).formatted(date: .abbreviated, time: .shortened)
+        return "\(interval)\n停留 \(duration)"
     }
 }
 
@@ -319,11 +486,11 @@ struct TravelMapControls: View {
                     .accessibilityLabel("联网状态：\(connectionStatus.title)")
                     .accessibilityHint("点击查看联网与本地资料状态")
 
-                    Button(action: onToggleFootprintSamples) {
-                        Image(systemName: areFootprintSamplesVisible ? "eye" : "eye.slash")
-                    }
+                    FootprintLayerMenu(
+                        areFootprintSamplesVisible: areFootprintSamplesVisible,
+                        onToggleFootprintSamples: onToggleFootprintSamples
+                    )
                     .mapOverlaySurface()
-                    .accessibilityLabel(areFootprintSamplesVisible ? "隐藏足迹采样点" : "显示足迹采样点")
 
                     Button(action: onRefresh) {
                         // iOS 17 使用 ProgressView 表达刷新中，避免依赖 iOS 18 的旋转符号效果。
