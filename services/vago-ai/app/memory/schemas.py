@@ -14,6 +14,29 @@ class MemoryCheckinFact(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 
 
+class MemoryVisitFact(BaseModel):
+    """从其他 App 导入的到访，未经用户当场确认，与打卡分开保存。"""
+
+    location_name: str = Field(alias="locationName")
+    arrived_at: datetime = Field(alias="arrivedAt")
+    departed_at: datetime | None = Field(default=None, alias="departedAt")
+
+    model_config = ConfigDict(populate_by_name=True)
+
+
+class MemoryTransportFact(BaseModel):
+    """一段飞行或火车；时间带当地时差。"""
+
+    mode: str
+    service_number: str | None = Field(default=None, alias="serviceNumber")
+    departure_place: str = Field(alias="departurePlace")
+    departure_at: datetime = Field(alias="departureAt")
+    arrival_place: str = Field(alias="arrivalPlace")
+    arrival_at: datetime = Field(alias="arrivalAt")
+
+    model_config = ConfigDict(populate_by_name=True)
+
+
 class TravelMemoryFacts(BaseModel):
     """可追溯且不可由 Agent 任意修改的旅行事实快照。"""
 
@@ -25,6 +48,9 @@ class TravelMemoryFacts(BaseModel):
     itinerary_spot_names: list[str] = Field(default_factory=list, alias="itinerarySpotNames")
     automatic_sample_count: int = Field(alias="automaticSampleCount")
     checkins: list[MemoryCheckinFact] = Field(default_factory=list)
+    # 以前保存的快照没有这两项，默认空列表。
+    imported_visits: list[MemoryVisitFact] = Field(default_factory=list, alias="importedVisits")
+    transport_legs: list[MemoryTransportFact] = Field(default_factory=list, alias="transportLegs")
 
     model_config = ConfigDict(populate_by_name=True)
 

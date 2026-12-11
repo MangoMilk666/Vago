@@ -3,10 +3,14 @@
 from datetime import UTC, datetime
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_serializer
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_serializer, model_validator
+from pydantic_core import PydanticCustomError
 
 
-FootprintType = Literal["AUTO_GPS", "MANUAL_CHECKIN"]
+FootprintType = Literal["AUTO_GPS", "MANUAL_CHECKIN", "VISIT"]
+DataSource = Literal["VAGO", "DOTS_OF_LIFE"]
+# 一次导入的编号，由客户端生成。
+IMPORT_BATCH_PATTERN = r"^[0-9a-f]{32}$"
 
 
 def _serialize_utc_datetime(value: datetime) -> str:
@@ -33,6 +37,44 @@ class LocationSampleInput(BaseModel):
     tracking_segment_uuid: str | None = Field(default=None, alias="trackingSegmentUuid", min_length=1, max_length=36)
     # 设备记录时间。
     recorded_at: datetime = Field(alias="recordedAt")
+    # 从文件导入的点记录来源 App 和导入批次；App 自己记录的点不传。
+    data_source: DataSource = Field(default="VAGO", alias="dataSource")
+    import_batch_uuid: str | None = Field(default=None, alias="importBatchUuid", pattern=IMPORT_BATCH_PATTERN)
+
+    model_config = ConfigDict(populate_by_name=True)
+
+
+class VisitInput(BaseModel):
+    """从其他 App 导入的一次到访：在某地停留的起止时间。"""
+
+    client_event_uuid: str = Field(alias="clientEventUuid", min_length=1, max_length=64)
+    location_name: str = Field(alias="locationName", min_length=1, max_length=256)
+    address: str | None = Field(default=None, max_length=512)
+    note: str | None = Field(default=None, max_length=2000)
+    latitude: float = Field(ge=-90, le=90)
+    longitude: float = Field(ge=-180, le=180)
+    accuracy_m: float | None = Field(default=None, alias="accuracyM", ge=0, le=100_000)
+    started_at: AwareDatetime = Field(alias="startedAt")
+    # 导出文件时仍在原地，就没有离开时间。
+    ended_at: AwareDatetime | None = Field(default=None, alias="endedAt")
+    data_source: DataSource = Field(alias="dataSource")
+    import_batch_uuid: str | None = Field(default=None, alias="importBatchUuid", pattern=IMPORT_BATCH_PATTERN)
+
+    model_config = ConfigDict(populate_by_name=True)
+
+    @model_validator(mode="after")
+    def validate_time(self) -> "VisitInput":
+        """检查离开时间是否不早于到达时间。"""
+        if self.ended_at is not None and self.ended_at < self.started_at:
+            raise PydanticCustomError("visit_time_invalid", "离开时间不能早于到达时间")
+        return self
+
+
+class VisitSyncRequest(BaseModel):
+    """一次最多上传 100 条到访。"""
+
+    trip_uuid: str = Field(alias="tripUuid", min_length=1, max_length=32)
+    visits: list[VisitInput] = Field(min_length=1, max_length=100)
 
     model_config = ConfigDict(populate_by_name=True)
 
@@ -78,12 +120,17 @@ class TravelFootprintResponse(BaseModel):
     location_name: str | None = Field(default=None, alias="locationName")
     note: str | None = None
     occurred_at: datetime = Field(alias="occurredAt")
+    # 以下两项只有导入的到访才有。
+    ended_at: datetime | None = Field(default=None, alias="endedAt")
+    address: str | None = None
+    data_source: str = Field(default="VAGO", alias="dataSource")
+    import_batch_uuid: str | None = Field(default=None, alias="importBatchUuid")
 
     model_config = ConfigDict(populate_by_name=True)
 
-    @field_serializer("occurred_at")
-    def serialize_occurred_at(self, value: datetime) -> str:
-        return _serialize_utc_datetime(value)
+    @field_serializer("occurred_at", "ended_at")
+    def serialize_time(self, value: datetime | None) -> str | None:
+        return _serialize_utc_datetime(value) if value is not None else None
 
 
 class LocationSampleResponse(BaseModel):
@@ -117,6 +164,9 @@ class CheckinCreateRequest(BaseModel):
     note: str | None = Field(default=None, max_length=2000)
     tracking_segment_uuid: str | None = Field(default=None, alias="trackingSegmentUuid", min_length=1, max_length=36)
     checked_at: datetime | None = Field(default=None, alias="checkedAt")
+    # 从文件导入的打卡记录来源 App 和导入批次；App 内的打卡不传。
+    data_source: DataSource = Field(default="VAGO", alias="dataSource")
+    import_batch_uuid: str | None = Field(default=None, alias="importBatchUuid", pattern=IMPORT_BATCH_PATTERN)
 
     model_config = ConfigDict(populate_by_name=True)
 

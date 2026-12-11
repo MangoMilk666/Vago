@@ -12,6 +12,7 @@ from app.plan_proposals import router as plan_proposals_router
 from app.preferences import router as preferences_router
 from app.routers import ai, chat
 from app.travel import router as travel_router
+from app.travel_data import router as travel_data_router
 from app.users import router as users_router
 
 api_v1_router = APIRouter()
@@ -34,6 +35,9 @@ api_v1_router.include_router(knowledge_router.router, prefix="/knowledge", tags=
 
 # Phase 8 的足迹 API 由移动端采集并同步，服务端保存长期事实数据。
 api_v1_router.include_router(footprints_router.router, prefix="/footprints", tags=["旅行足迹"])
+
+# 全量替换导入要同时清除行程和足迹，放在单独的模块里，用一个事务完成。
+api_v1_router.include_router(travel_data_router.router, prefix="/travel-data", tags=["旅行数据"])
 
 # Phase 9 的 Memory 与 Context 均只读或用户显式写入，不让 Agent 绕过领域服务。
 api_v1_router.include_router(memory_router.router, prefix="/memories", tags=["旅行回忆"])

@@ -17,6 +17,7 @@
 --  10. itinerary_spots    每日景点/活动
 --  11. travel_footprints 统一旅行足迹点位（自动 GPS / 手动打卡）
 --  12. travel_memories    Grounded Travel Memory
+--  13. transport_legs     飞行和火车行程（在 trips 之后创建）
 -- ============================================================
 
 SET NAMES utf8mb4;
@@ -25,6 +26,7 @@ SET FOREIGN_KEY_CHECKS = 0;
 -- ------------------------------------------------------------
 -- 清空旧表（按依赖逆序 DROP，重建时幂等）
 -- ------------------------------------------------------------
+DROP TABLE IF EXISTS transport_legs;
 DROP TABLE IF EXISTS travel_footprints;
 DROP TABLE IF EXISTS travel_memories;
 DROP TABLE IF EXISTS itinerary_spots;
@@ -151,6 +153,47 @@ CREATE TABLE trips (
     INDEX      idx_trips_user_uuid  (user_uuid),
     INDEX      idx_trips_start_date (start_date)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='行程表';
+
+
+-- ------------------------------------------------------------
+-- 交通行程表（transport_legs）
+-- 用户的飞行和火车；时间保存为 UTC，时差单独保存用于显示当地时间
+-- ------------------------------------------------------------
+CREATE TABLE transport_legs (
+    id                           INT           NOT NULL AUTO_INCREMENT    COMMENT '自增主键',
+    uuid                         VARCHAR(32)   NOT NULL                   COMMENT '客户端生成的交通行程编号',
+    user_uuid                    VARCHAR(32)   NOT NULL                   COMMENT '归属用户 UUID',
+    trip_uuid                    VARCHAR(32)   NOT NULL                   COMMENT '关联正式行程 UUID',
+    mode                         VARCHAR(16)   NOT NULL                   COMMENT 'FLIGHT 或 TRAIN',
+    carrier                      VARCHAR(100)  DEFAULT NULL               COMMENT '航空公司 ICAO 代码或铁路公司',
+    service_number               VARCHAR(32)   DEFAULT NULL               COMMENT '航班号或车次',
+    departure_place              VARCHAR(200)  NOT NULL                   COMMENT '出发机场三字码或车站',
+    departure_latitude           DOUBLE        DEFAULT NULL               COMMENT '出发地 WGS-84 纬度',
+    departure_longitude          DOUBLE        DEFAULT NULL               COMMENT '出发地 WGS-84 经度',
+    departure_at                 DATETIME      NOT NULL                   COMMENT '出发时间（UTC）',
+    departure_utc_offset_minutes SMALLINT      NOT NULL                   COMMENT '出发地当时的时差',
+    arrival_place                VARCHAR(200)  NOT NULL                   COMMENT '到达机场三字码或车站',
+    arrival_latitude             DOUBLE        DEFAULT NULL               COMMENT '到达地 WGS-84 纬度',
+    arrival_longitude            DOUBLE        DEFAULT NULL               COMMENT '到达地 WGS-84 经度',
+    arrival_at                   DATETIME      NOT NULL                   COMMENT '到达时间（UTC）',
+    arrival_utc_offset_minutes   SMALLINT      NOT NULL                   COMMENT '到达地当时的时差',
+    cabin_class                  VARCHAR(32)   DEFAULT NULL               COMMENT '舱位或席别',
+    seat_number                  VARCHAR(16)   DEFAULT NULL               COMMENT '座位号',
+    seat_type                    VARCHAR(32)   DEFAULT NULL               COMMENT '靠窗、过道等',
+    aircraft_type                VARCHAR(64)   DEFAULT NULL               COMMENT '机型，仅飞行使用',
+    price                        DECIMAL(10,2) DEFAULT NULL               COMMENT '票价',
+    currency                     VARCHAR(3)    DEFAULT NULL               COMMENT '币种三位代码',
+    notes                        TEXT          DEFAULT NULL               COMMENT '备注',
+    data_source                  VARCHAR(24)   NOT NULL DEFAULT 'VAGO'    COMMENT '记录来自哪个 App',
+    import_batch_uuid            VARCHAR(32)   DEFAULT NULL               COMMENT '属于哪一次导入，用于撤销',
+    created_at                   DATETIME(3)   NOT NULL                   COMMENT '创建时间',
+    updated_at                   DATETIME(3)   NOT NULL                   COMMENT '更新时间',
+    deleted_at                   DATETIME(3)   DEFAULT NULL               COMMENT '软删除时间（NULL=未删除）',
+
+    PRIMARY KEY (id),
+    UNIQUE KEY uk_transport_legs_user_uuid (user_uuid, uuid),
+    INDEX      idx_transport_legs_trip_departure (trip_uuid, departure_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='用户的飞行和火车行程';
 
 
 -- ------------------------------------------------------------
@@ -316,7 +359,7 @@ CREATE TABLE travel_footprints (
     client_event_uuid VARCHAR(64)   NOT NULL                     COMMENT '客户端生成的稳定事件键',
     user_uuid       VARCHAR(32)     NOT NULL                     COMMENT '归属用户 UUID',
     trip_uuid       VARCHAR(32)     NOT NULL                     COMMENT '关联正式行程 UUID',
-    footprint_type  VARCHAR(24)     NOT NULL                     COMMENT 'AUTO_GPS 或 MANUAL_CHECKIN',
+    footprint_type  VARCHAR(24)     NOT NULL                     COMMENT 'AUTO_GPS、MANUAL_CHECKIN 或 VISIT',
     latitude        DOUBLE          NOT NULL                     COMMENT 'WGS-84 纬度',
     longitude       DOUBLE          NOT NULL                     COMMENT 'WGS-84 经度',
     accuracy_m      FLOAT           DEFAULT NULL                 COMMENT '自动 GPS 的水平定位精度（米）',
@@ -326,12 +369,17 @@ CREATE TABLE travel_footprints (
     note            TEXT            DEFAULT NULL                 COMMENT '手动打卡的旅行笔记',
     occurred_at     DATETIME        NOT NULL                     COMMENT '足迹点位实际发生时间（UTC）',
     created_at      DATETIME        NOT NULL                     COMMENT '服务端持久化时间（UTC）',
+    ended_at        DATETIME        DEFAULT NULL                 COMMENT '到访的离开时间（UTC）；GPS 和打卡为空',
+    address         VARCHAR(512)    DEFAULT NULL                 COMMENT '来源文件给出的到访地址原文',
+    data_source     VARCHAR(24)     NOT NULL DEFAULT 'VAGO'      COMMENT '记录来自哪个 App',
+    import_batch_uuid VARCHAR(32)   DEFAULT NULL                 COMMENT '属于哪一次导入，用于撤销',
 
     PRIMARY KEY (id),
     UNIQUE KEY uk_travel_footprints_uuid        (uuid),
     UNIQUE KEY uk_travel_footprints_user_client (user_uuid, client_event_uuid),
     INDEX      idx_travel_footprints_user_uuid  (user_uuid),
-    INDEX      idx_travel_footprints_trip_occurred_at (trip_uuid, occurred_at)
+    INDEX      idx_travel_footprints_trip_occurred_at (trip_uuid, occurred_at),
+    INDEX      idx_travel_footprints_user_batch (user_uuid, import_batch_uuid)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='用户旅行足迹点位事实';
 
 

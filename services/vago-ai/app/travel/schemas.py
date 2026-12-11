@@ -1,9 +1,11 @@
 """Trip / Plan / Itinerary 的请求与响应 schema。"""
 
-from datetime import date, datetime
+from datetime import UTC, date, datetime
 from decimal import Decimal
+from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_serializer, model_validator
+from pydantic_core import PydanticCustomError
 
 
 class TripCreateRequest(BaseModel):
@@ -21,6 +23,8 @@ class TripCreateRequest(BaseModel):
     end_date: date = Field(alias="endDate")
     # 封面图对象存储 key。
     cover_image_key: str | None = Field(default=None, alias="coverImageKey")
+    # 编号对应自己已删除的行程时恢复它；只有用户重新导入备份文件时才传 true。
+    restore_deleted: bool = Field(default=False, alias="restoreDeleted")
 
     model_config = ConfigDict(populate_by_name=True)
 
@@ -235,6 +239,92 @@ class ItineraryDayResponse(BaseModel):
     updated_at: datetime = Field(alias="updatedAt")
 
     model_config = ConfigDict(populate_by_name=True, from_attributes=True)
+
+
+class TransportLegRequest(BaseModel):
+    """创建或整条更新交通行程；没有传的可选字段会被清空。"""
+
+    trip_uuid: str = Field(alias="tripUuid", min_length=1, max_length=32)
+    mode: Literal["FLIGHT", "TRAIN"]
+    # 航空公司 ICAO 代码或铁路公司。
+    carrier: str | None = Field(default=None, max_length=100)
+    # 航班号或车次。
+    service_number: str | None = Field(default=None, alias="serviceNumber", max_length=32)
+    # 飞行填写机场三字码，火车填写车站名称。
+    departure_place: str = Field(alias="departurePlace", min_length=1, max_length=200)
+    departure_latitude: float | None = Field(default=None, alias="departureLatitude", ge=-90, le=90)
+    departure_longitude: float | None = Field(default=None, alias="departureLongitude", ge=-180, le=180)
+    departure_at: AwareDatetime = Field(alias="departureAt")
+    departure_utc_offset_minutes: int = Field(alias="departureUtcOffsetMinutes", ge=-720, le=840)
+    arrival_place: str = Field(alias="arrivalPlace", min_length=1, max_length=200)
+    arrival_latitude: float | None = Field(default=None, alias="arrivalLatitude", ge=-90, le=90)
+    arrival_longitude: float | None = Field(default=None, alias="arrivalLongitude", ge=-180, le=180)
+    arrival_at: AwareDatetime = Field(alias="arrivalAt")
+    arrival_utc_offset_minutes: int = Field(alias="arrivalUtcOffsetMinutes", ge=-720, le=840)
+    # 舱位或席别。
+    cabin_class: str | None = Field(default=None, alias="cabinClass", max_length=32)
+    seat_number: str | None = Field(default=None, alias="seatNumber", max_length=16)
+    seat_type: str | None = Field(default=None, alias="seatType", max_length=32)
+    aircraft_type: str | None = Field(default=None, alias="aircraftType", max_length=64)
+    price: Annotated[Decimal, Field(ge=0, max_digits=10, decimal_places=2)] | None = None
+    currency: str | None = Field(default=None, pattern=r"^[A-Z]{3}$")
+    notes: str | None = Field(default=None, max_length=2000)
+    data_source: Literal["VAGO", "DOTS_OF_LIFE"] = Field(default="VAGO", alias="dataSource")
+    import_batch_uuid: str | None = Field(default=None, alias="importBatchUuid", pattern=r"^[0-9a-f]{32}$")
+
+    model_config = ConfigDict(populate_by_name=True)
+
+    @model_validator(mode="after")
+    def validate_leg(self) -> "TransportLegRequest":
+        """检查起止时间、坐标和价格是否完整。"""
+        if self.arrival_at <= self.departure_at:
+            raise PydanticCustomError("transport_time_invalid", "到达时间必须晚于出发时间")
+        # 如果只有经度或只有纬度，这个位置无法使用。
+        if (self.departure_latitude is None) != (self.departure_longitude is None) or (
+            self.arrival_latitude is None
+        ) != (self.arrival_longitude is None):
+            raise PydanticCustomError("transport_coordinate_invalid", "经度和纬度必须同时填写")
+        if (self.price is None) != (self.currency is None):
+            raise PydanticCustomError("transport_price_invalid", "价格和币种必须同时填写")
+        return self
+
+
+class TransportLegResponse(BaseModel):
+    """一段飞行或火车行程。"""
+
+    uuid: str
+    trip_uuid: str = Field(alias="tripUuid")
+    mode: Literal["FLIGHT", "TRAIN"]
+    carrier: str | None = None
+    service_number: str | None = Field(default=None, alias="serviceNumber")
+    departure_place: str = Field(alias="departurePlace")
+    departure_latitude: float | None = Field(default=None, alias="departureLatitude")
+    departure_longitude: float | None = Field(default=None, alias="departureLongitude")
+    departure_at: datetime = Field(alias="departureAt")
+    departure_utc_offset_minutes: int = Field(alias="departureUtcOffsetMinutes")
+    arrival_place: str = Field(alias="arrivalPlace")
+    arrival_latitude: float | None = Field(default=None, alias="arrivalLatitude")
+    arrival_longitude: float | None = Field(default=None, alias="arrivalLongitude")
+    arrival_at: datetime = Field(alias="arrivalAt")
+    arrival_utc_offset_minutes: int = Field(alias="arrivalUtcOffsetMinutes")
+    cabin_class: str | None = Field(default=None, alias="cabinClass")
+    seat_number: str | None = Field(default=None, alias="seatNumber")
+    seat_type: str | None = Field(default=None, alias="seatType")
+    aircraft_type: str | None = Field(default=None, alias="aircraftType")
+    price: Decimal | None = None
+    currency: str | None = None
+    notes: str | None = None
+    data_source: str = Field(alias="dataSource")
+    import_batch_uuid: str | None = Field(default=None, alias="importBatchUuid")
+    # 最近修改时间，供客户端判断本机和服务端哪一份更新。
+    updated_at: datetime = Field(alias="updatedAt")
+
+    model_config = ConfigDict(populate_by_name=True, from_attributes=True)
+
+    @field_serializer("departure_at", "arrival_at", "updated_at")
+    def serialize_utc(self, value: datetime) -> str:
+        """数据库时间没有时区，返回时补上 UTC 标记 Z；固定写三位毫秒，与 iOS 的日期解析一致。"""
+        return value.replace(tzinfo=UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
 
 
 class TripDaysResponse(BaseModel):

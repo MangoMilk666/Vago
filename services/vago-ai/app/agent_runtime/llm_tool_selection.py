@@ -26,7 +26,7 @@ TOOL_GUIDANCE = """你只负责选择读取资料的方式，不回答用户，�
 如果用户追问“其中的建议”“具体内容”，应从最近对话恢复所指资料并选择知识正文检索，不能把上轮目录摘要当作正文。
 可用领域工具及参数：
 - get_current_active_trip：正在进行的行程，无参数。
-- get_trip_itinerary_by_date：某个行程中某日期的日程，tripUuid 可用 $current_active_trip，date 可用 $current_date 或 YYYY-MM-DD。
+- get_trip_itinerary_by_date：某个行程中某日期的日程和航班、火车，tripUuid 可用 $current_active_trip，date 可用 $current_date 或 YYYY-MM-DD。
 - get_recent_trips / get_recent_ended_trips：最近行程/已结束行程，limit 为 1～10。
 - get_recent_footprint_summaries / get_recent_checkins：最近足迹/打卡，limit 为 1～10。
 - get_footprint_summary_by_trip / get_checkins_by_trip：指定行程的足迹/打卡，tripUuid 必填，打卡可加 limit。

@@ -8,16 +8,18 @@ from sqlalchemy.orm import Session
 
 from app.core.exceptions import AppException
 from app.footprints.models import TravelFootprint
-from app.footprints.service import AUTO_GPS, MANUAL_CHECKIN
+from app.footprints.service import AUTO_GPS, MANUAL_CHECKIN, VISIT
 from app.memory.models import TravelMemory
 from app.memory.schemas import (
     MemoryCheckinFact,
+    MemoryVisitFact,
     TravelMemoryFacts,
     TravelMemoryResponse,
     TravelMemoryUpdateRequest,
 )
 from app.travel.models import ItineraryDay, ItinerarySpot, Trip, utc_now_naive
 from app.travel.service import TRIP_STATUS_ENDED
+from app.travel.transport_service import get_agent_transport_legs
 
 
 def refresh_trip_memory(db: Session, user_uuid: str, trip_uuid: str) -> TravelMemoryResponse:
@@ -163,6 +165,16 @@ def _build_facts(db: Session, trip: Trip) -> TravelMemoryFacts:
             for item in footprints
             if item.footprint_type == MANUAL_CHECKIN
         ][:20],
+        importedVisits=[
+            MemoryVisitFact(
+                locationName=item.location_name or "未命名地点",
+                arrivedAt=item.occurred_at,
+                departedAt=item.ended_at,
+            )
+            for item in footprints
+            if item.footprint_type == VISIT
+        ][:20],
+        transportLegs=get_agent_transport_legs(db, trip),
     )
 
 

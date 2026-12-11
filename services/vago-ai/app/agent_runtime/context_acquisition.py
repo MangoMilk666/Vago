@@ -603,9 +603,10 @@ def _summary_for_tool(tool_name: str, output: Any) -> str:
     # 如果读取的是当前进行中 Trip，根据是否存在结果说明当前行程状态。
     if tool_name == "get_current_active_trip":
         return "已读取当前进行中的行程" if output else "当前没有进行中的行程"
-    # 如果读取的是指定日期日程，根据 dayIndex 区分有日程与空安排。
+    # 如果读取的是指定日期日程，有每日安排或航班、火车都算有日程。
     if tool_name == "get_trip_itinerary_by_date":
-        return "已读取指定日期日程" if output and output.get("dayIndex") else "指定日期没有日程安排"
+        has_itinerary = bool(output and (output.get("dayIndex") or output.get("transportLegs")))
+        return "已读取指定日期日程" if has_itinerary else "指定日期没有日程安排"
     # 如果读取的是最近 Trip，根据结果列表说明是否存在旅行记录。
     if tool_name == "get_recent_trips":
         return "已读取最近旅行记录" if output else "暂无旅行记录"

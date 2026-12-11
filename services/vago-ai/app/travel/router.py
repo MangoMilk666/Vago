@@ -1,12 +1,12 @@
 """Trip / Plan / Itinerary API 路由。"""
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Path
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
 from app.dependencies.auth import get_current_user_uuid
 from app.shared.responses import ApiResponse, success
-from app.travel import service
+from app.travel import service, transport_service
 from app.travel.models import ItineraryDay
 from app.travel.schemas import (
     ItineraryDayResponse,
@@ -14,6 +14,8 @@ from app.travel.schemas import (
     PlanCreateRequest,
     PlanResponse,
     PlanUpdateRequest,
+    TransportLegRequest,
+    TransportLegResponse,
     TripCreateRequest,
     TripDaysResponse,
     TripResponse,
@@ -213,6 +215,37 @@ def update_trip_day(
         ),
         "每日行程更新成功",
     )
+
+
+@router.get("/transport-legs", response_model=ApiResponse[list[TransportLegResponse]])
+def list_transport_legs(
+    db: Session = Depends(get_db),
+    user_uuid: str = Depends(get_current_user_uuid),
+) -> ApiResponse[list[TransportLegResponse]]:
+    """获取当前用户全部飞行和火车行程。"""
+    return success(transport_service.list_transport_legs(db, user_uuid))
+
+
+@router.put("/transport-legs/{leg_uuid}", response_model=ApiResponse[TransportLegResponse])
+def save_transport_leg(
+    payload: TransportLegRequest,
+    leg_uuid: str = Path(pattern=r"^[0-9a-f]{32}$"),
+    db: Session = Depends(get_db),
+    user_uuid: str = Depends(get_current_user_uuid),
+) -> ApiResponse[TransportLegResponse]:
+    """创建或整条更新一段交通行程，编号由客户端生成。"""
+    return success(transport_service.save_transport_leg(db, user_uuid, leg_uuid, payload), "交通行程已保存")
+
+
+@router.delete("/transport-legs/{leg_uuid}", response_model=ApiResponse[None])
+def delete_transport_leg(
+    leg_uuid: str,
+    db: Session = Depends(get_db),
+    user_uuid: str = Depends(get_current_user_uuid),
+) -> ApiResponse[None]:
+    """删除一段交通行程。"""
+    transport_service.delete_transport_leg(db, user_uuid, leg_uuid)
+    return success(None, "交通行程已删除")
 
 
 @router.get("/plans/{plan_uuid}/days", response_model=ApiResponse[list[ItineraryDayResponse]])

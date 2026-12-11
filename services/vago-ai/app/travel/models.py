@@ -6,7 +6,7 @@ Phase 3 先按现有 MySQL DDL 建模，保证 Java 侧历史数据可以被 Fas
 from datetime import UTC, date, datetime
 from decimal import Decimal
 
-from sqlalchemy import Date, DateTime, Numeric, SmallInteger, String, Text, UniqueConstraint
+from sqlalchemy import Date, DateTime, Double, Numeric, SmallInteger, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.database import Base
@@ -92,6 +92,59 @@ class Plan(Base):
         nullable=False,
     )
     # 计划软删除时间；为空表示未删除。
+    deleted_at: Mapped[datetime | None] = mapped_column(DateTime)
+
+
+class TransportLeg(Base):
+    """用户的一段飞行或火车行程；与每日安排里手写的交通文字相互独立。"""
+
+    __tablename__ = "transport_legs"
+    # 编号由客户端生成，只要求同一用户内唯一，重复上传不会产生第二条。
+    __table_args__ = (UniqueConstraint("user_uuid", "uuid", name="uk_transport_legs_user_uuid"),)
+
+    # 数据库内部主键。
+    id: Mapped[int] = mapped_column(primary_key=True)
+    # 客户端生成的交通行程编号。
+    uuid: Mapped[str] = mapped_column(String(32), nullable=False)
+    # 归属用户。
+    user_uuid: Mapped[str] = mapped_column(String(32), nullable=False)
+    # 关联正式行程。
+    trip_uuid: Mapped[str] = mapped_column(String(32), index=True, nullable=False)
+    # FLIGHT 或 TRAIN。
+    mode: Mapped[str] = mapped_column(String(16), nullable=False)
+    # 航空公司 ICAO 代码或铁路公司。
+    carrier: Mapped[str | None] = mapped_column(String(100))
+    # 航班号或车次。
+    service_number: Mapped[str | None] = mapped_column(String(32))
+    # 飞行保存机场三字码，火车保存车站名称。
+    departure_place: Mapped[str] = mapped_column(String(200), nullable=False)
+    departure_latitude: Mapped[float | None] = mapped_column(Double)
+    departure_longitude: Mapped[float | None] = mapped_column(Double)
+    # 出发时间为 UTC；时差单独保存，用来显示当地时间。
+    departure_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    departure_utc_offset_minutes: Mapped[int] = mapped_column(SmallInteger, nullable=False)
+    arrival_place: Mapped[str] = mapped_column(String(200), nullable=False)
+    arrival_latitude: Mapped[float | None] = mapped_column(Double)
+    arrival_longitude: Mapped[float | None] = mapped_column(Double)
+    arrival_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    arrival_utc_offset_minutes: Mapped[int] = mapped_column(SmallInteger, nullable=False)
+    # 舱位或席别。
+    cabin_class: Mapped[str | None] = mapped_column(String(32))
+    seat_number: Mapped[str | None] = mapped_column(String(16))
+    # 靠窗、过道等。
+    seat_type: Mapped[str | None] = mapped_column(String(32))
+    # 机型，仅飞行使用。
+    aircraft_type: Mapped[str | None] = mapped_column(String(64))
+    price: Mapped[Decimal | None] = mapped_column(Numeric(10, 2))
+    currency: Mapped[str | None] = mapped_column(String(3))
+    notes: Mapped[str | None] = mapped_column(Text)
+    # 记录来自哪个 App：VAGO 或 DOTS_OF_LIFE。
+    data_source: Mapped[str] = mapped_column(String(24), default="VAGO", nullable=False)
+    # 属于哪一次导入，用于撤销；手动添加的记录为空。
+    import_batch_uuid: Mapped[str | None] = mapped_column(String(32))
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now_naive, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now_naive, nullable=False)
+    # 软删除时间；为空表示未删除。
     deleted_at: Mapped[datetime | None] = mapped_column(DateTime)
 
 

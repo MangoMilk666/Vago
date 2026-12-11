@@ -29,7 +29,7 @@ class TravelFootprint(Base):
     user_uuid: Mapped[str] = mapped_column(String(32), index=True, nullable=False)
     # 关联正式行程 UUID。
     trip_uuid: Mapped[str] = mapped_column(String(32), index=True, nullable=False)
-    # AUTO_GPS 或 MANUAL_CHECKIN，决定采样规则和地图展示语义。
+    # AUTO_GPS、MANUAL_CHECKIN 或 VISIT（从其他 App 导入的到访），决定采样规则和地图展示语义。
     footprint_type: Mapped[str] = mapped_column(String(24), nullable=False)
     # WGS-84 纬度。经纬度必须用 DOUBLE：MySQL 的 FLOAT 读回时只有 6 位有效数字，会偏移几十米。
     latitude: Mapped[float] = mapped_column(Double, nullable=False)
@@ -41,11 +41,19 @@ class TravelFootprint(Base):
     speed_mps: Mapped[float | None] = mapped_column(Float)
     # 连续前台记录段；未开启记录时创建的手动打卡为空，避免伪造路线连线。
     tracking_segment_uuid: Mapped[str | None] = mapped_column(String(36))
-    # MANUAL_CHECKIN 的用户确认地点名称；自动 GPS 为空。
+    # MANUAL_CHECKIN 的用户确认地点名称，或 VISIT 的地点名称；自动 GPS 为空。
     location_name: Mapped[str | None] = mapped_column(String(256))
     # MANUAL_CHECKIN 的可选旅行笔记；自动 GPS 为空。
     note: Mapped[str | None] = mapped_column(Text)
     # 足迹点位实际发生时间，统一替代旧 recorded_at / checked_at。
     occurred_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    # VISIT 的离开时间；到访尚未结束时为空，GPS 和打卡始终为空。
+    ended_at: Mapped[datetime | None] = mapped_column(DateTime)
+    # VISIT 在来源文件中的地址原文。
+    address: Mapped[str | None] = mapped_column(String(512))
+    # 记录来自哪个 App：VAGO 或 DOTS_OF_LIFE。
+    data_source: Mapped[str] = mapped_column(String(24), default="VAGO", nullable=False)
+    # 属于哪一次导入，用于撤销；不是导入的记录为空。
+    import_batch_uuid: Mapped[str | None] = mapped_column(String(32))
     # 服务端首次持久化时间。
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utc_now_naive, nullable=False)

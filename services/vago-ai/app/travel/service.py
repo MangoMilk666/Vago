@@ -5,7 +5,7 @@ from collections.abc import Iterable
 from datetime import date, timedelta
 from uuid import uuid4
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from sqlalchemy.orm.attributes import flag_modified
@@ -25,6 +25,7 @@ from app.travel.schemas import (
     TripResponse,
     TripUpdateRequest,
 )
+from app.travel.transport_service import get_agent_transport_legs
 
 # 未开始
 TRIP_STATUS_NOT_STARTED = 1
@@ -121,7 +122,7 @@ def create_trip(db: Session, user_uuid: str, payload: TripCreateRequest) -> Trip
     """创建正式行程；客户端带着编号重试时返回已经创建的那一份。"""
     # 如果客户端提供了编号，先检查上一次请求是否已经创建成功。
     if payload.uuid is not None:
-        existing = _find_client_created_trip(db, user_uuid, payload.uuid)
+        existing = _find_client_created_trip(db, user_uuid, payload.uuid, restore_deleted=payload.restore_deleted)
         if existing is not None:
             return _trip_to_response(existing)
     trip = Trip(
@@ -148,11 +149,25 @@ def create_trip(db: Session, user_uuid: str, payload: TripCreateRequest) -> Trip
     return _trip_to_response(trip)
 
 
-def _find_client_created_trip(db: Session, user_uuid: str, trip_uuid: str) -> Trip | None:
+def _find_client_created_trip(
+    db: Session,
+    user_uuid: str,
+    trip_uuid: str,
+    *,
+    restore_deleted: bool,
+) -> Trip | None:
     """查找客户端编号对应的行程；编号已被他人使用或行程已删除时抛出异常。"""
     trip = db.scalar(select(Trip).where(Trip.uuid == trip_uuid))
     if trip is None:
         return None
+    # 如果用户重新导入自己删除过的行程，恢复原行程和它的日程，标题等内容随后由客户端更新。
+    if restore_deleted and trip.user_uuid == user_uuid and trip.deleted_at is not None:
+        trip.deleted_at = None
+        # 恢复时内容没有变化，保留原来的修改时间；如果写成现在，客户端中断后重新同步会误用旧内容。
+        flag_modified(trip, "updated_at")
+        db.commit()
+        db.refresh(trip)
+        return trip
     # 如果行程不属于当前用户或已经删除，不说明具体原因，避免暴露他人数据。
     if trip.user_uuid != user_uuid or trip.deleted_at is not None:
         raise AppException("行程编号不可用", status_code=409, code="TRIP_UUID_UNAVAILABLE")
@@ -255,9 +270,16 @@ def get_agent_trip_itinerary_by_date(
             ItineraryDay.day_date == day_date,
         )
     )
+    transport_legs = get_agent_transport_legs(db, trip, day_date)
     # 如果指定日期不在行程范围内或该天没有日程，返回最小空结果而不是扩大到完整 itinerary。
     if day is None:
-        return {"tripUuid": trip.uuid, "dayDate": day_date.isoformat(), "dayIndex": None, "spots": []}
+        return {
+            "tripUuid": trip.uuid,
+            "dayDate": day_date.isoformat(),
+            "dayIndex": None,
+            "spots": [],
+            "transportLegs": transport_legs,
+        }
 
     spots = db.scalars(
         select(ItinerarySpot)
@@ -272,6 +294,7 @@ def get_agent_trip_itinerary_by_date(
         "transportation": day.transportation,
         "accommodation": day.accommodation,
         "spots": [spot.name for spot in spots],
+        "transportLegs": transport_legs,
     }
 
 
@@ -351,6 +374,7 @@ def _to_agent_trip_summary(db: Session, trip: Trip) -> dict:
         "endDate": trip.end_date.isoformat(),
         "status": trip.status,
         "itinerarySpotNames": [spot.name for spot in spots[:20]],
+        "transportLegs": get_agent_transport_legs(db, trip),
     }
 
 
@@ -389,6 +413,25 @@ def delete_trip(db: Session, user_uuid: str, trip_uuid: str) -> None:
     trip.deleted_at = now
     trip.updated_at = now
     db.commit()
+
+
+def clear_trips(db: Session, user_uuid: str) -> None:
+    """删除当前用户的全部行程和日程，包括已结束的行程，由调用方提交事务。"""
+    trip_uuids = select(Trip.uuid).where(Trip.user_uuid == user_uuid)
+    is_own_day = (ItineraryDay.ref_type == ItineraryDay.REF_TYPE_TRIP, ItineraryDay.ref_uuid.in_(trip_uuids))
+    # 日程直接删除，也包括以前软删除的行程；否则之后按原编号恢复行程时，旧日程会重新出现。
+    db.execute(
+        delete(ItinerarySpot)
+        .where(ItinerarySpot.day_uuid.in_(select(ItineraryDay.uuid).where(*is_own_day)))
+        .execution_options(synchronize_session=False)
+    )
+    db.execute(delete(ItineraryDay).where(*is_own_day).execution_options(synchronize_session=False))
+    now = utc_now_naive()
+    db.execute(
+        update(Trip)
+        .where(Trip.user_uuid == user_uuid, Trip.deleted_at.is_(None))
+        .values(deleted_at=now, updated_at=now)
+    )
 
 
 def start_trip(db: Session, user_uuid: str, trip_uuid: str) -> TripResponse:

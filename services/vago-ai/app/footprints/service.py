@@ -4,7 +4,7 @@ from datetime import UTC, date, datetime, time, timedelta
 from math import asin, cos, radians, sin, sqrt
 from uuid import uuid4
 
-from sqlalchemy import case, func, select
+from sqlalchemy import case, delete, func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -18,12 +18,15 @@ from app.footprints.schemas import (
     LocationSyncRequest,
     LocationSyncResponse,
     TravelFootprintResponse,
+    VisitInput,
+    VisitSyncRequest,
 )
 from app.travel.models import Trip, utc_now_naive
 
 
 AUTO_GPS = "AUTO_GPS"
 MANUAL_CHECKIN = "MANUAL_CHECKIN"
+VISIT = "VISIT"
 # 自动 GPS 贴近用户主动确认地点时没有额外旅行价值，因此避免写入冗余样本。
 MINIMUM_AUTOMATIC_SAMPLE_DISTANCE_TO_CHECKIN_METERS = 15.0
 # 两次用户主动打卡的阈值更大，减少 GPS 漂移造成的重复地点记录。
@@ -78,6 +81,10 @@ def _to_footprint_response(footprint: TravelFootprint) -> TravelFootprintRespons
         locationName=footprint.location_name,
         note=footprint.note,
         occurredAt=footprint.occurred_at,
+        endedAt=footprint.ended_at,
+        address=footprint.address,
+        dataSource=footprint.data_source,
+        importBatchUuid=footprint.import_batch_uuid,
     )
 
 
@@ -163,6 +170,8 @@ def sync_location_samples(
                 location_name=None,
                 note=None,
                 occurred_at=sample.recorded_at.astimezone(UTC).replace(tzinfo=None),
+                data_source=sample.data_source,
+                import_batch_uuid=sample.import_batch_uuid,
             )
         )
         existing_uuids.add(sample.client_uuid)
@@ -197,13 +206,103 @@ def sync_location_samples(
     )
 
 
-def list_trip_footprints(db: Session, user_uuid: str, trip_uuid: str) -> list[TravelFootprintResponse]:
-    """按实际发生时间读取一个行程的统一足迹点位流。"""
+def sync_visits(db: Session, user_uuid: str, payload: VisitSyncRequest) -> LocationSyncResponse:
+    """批量写入从其他 App 导入的到访；编号已存在时只补上缺少的离开时间。"""
+    _get_owned_trip(db, user_uuid, payload.trip_uuid)
+    event_uuids = {visit.client_event_uuid for visit in payload.visits}
+    existing = {
+        footprint.client_event_uuid: footprint
+        for footprint in db.scalars(
+            select(TravelFootprint).where(
+                TravelFootprint.user_uuid == user_uuid,
+                TravelFootprint.client_event_uuid.in_(event_uuids),
+            )
+        )
+    }
+    accepted_count = 0
+    for visit in payload.visits:
+        footprint = existing.get(visit.client_event_uuid)
+        if footprint is None:
+            footprint = _new_visit(user_uuid, payload.trip_uuid, visit)
+            db.add(footprint)
+            existing[visit.client_event_uuid] = footprint
+            accepted_count += 1
+            continue
+        # 如果编号已经用于其他行程或其他类型的足迹，不能把两条记录当成同一条。
+        if footprint.trip_uuid != payload.trip_uuid or footprint.footprint_type != VISIT:
+            raise AppException("到访编号与已有记录冲突", status_code=409, code="VISIT_EVENT_CONFLICT")
+        # 如果上次导入时用户还没有离开，这次补上离开时间。
+        if footprint.ended_at is None and visit.ended_at is not None:
+            footprint.ended_at = visit.ended_at.astimezone(UTC).replace(tzinfo=None)
+    db.commit()
+    return LocationSyncResponse(
+        acceptedCount=accepted_count,
+        duplicateCount=len(payload.visits) - accepted_count,
+        # 到访不检查与打卡的距离，不会跳过。
+        skippedCount=0,
+    )
+
+
+def _new_visit(user_uuid: str, trip_uuid: str, visit: VisitInput) -> TravelFootprint:
+    """把导入的到访换成足迹记录，时间统一保存为 UTC。"""
+    return TravelFootprint(
+        uuid=_new_uuid(),
+        client_event_uuid=visit.client_event_uuid,
+        user_uuid=user_uuid,
+        trip_uuid=trip_uuid,
+        footprint_type=VISIT,
+        latitude=visit.latitude,
+        longitude=visit.longitude,
+        accuracy_m=visit.accuracy_m,
+        location_name=visit.location_name,
+        note=visit.note,
+        address=visit.address,
+        occurred_at=visit.started_at.astimezone(UTC).replace(tzinfo=None),
+        ended_at=visit.ended_at.astimezone(UTC).replace(tzinfo=None) if visit.ended_at else None,
+        data_source=visit.data_source,
+        import_batch_uuid=visit.import_batch_uuid,
+    )
+
+
+def delete_import_batch(db: Session, user_uuid: str, batch_uuid: str) -> int:
+    """撤销导入时删除当前用户在该批次上传的足迹，返回删除数量；重复调用返回 0。"""
+    result = db.execute(
+        delete(TravelFootprint).where(
+            TravelFootprint.user_uuid == user_uuid,
+            TravelFootprint.import_batch_uuid == batch_uuid,
+        )
+    )
+    db.commit()
+    return result.rowcount
+
+
+def clear_footprints(db: Session, user_uuid: str, footprint_types: set[str]) -> None:
+    """删除当前用户指定类型的全部足迹，由调用方提交事务。"""
+    db.execute(
+        delete(TravelFootprint).where(
+            TravelFootprint.user_uuid == user_uuid,
+            TravelFootprint.footprint_type.in_(footprint_types),
+        )
+    )
+
+
+def list_trip_footprints(
+    db: Session,
+    user_uuid: str,
+    trip_uuid: str,
+    *,
+    include_visits: bool = False,
+) -> list[TravelFootprintResponse]:
+    """按实际发生时间读取一个行程的统一足迹点位流；旧版 iOS 不认识到访，默认不返回。"""
     _get_owned_trip(db, user_uuid, trip_uuid)
+    statement = select(TravelFootprint).where(
+        TravelFootprint.user_uuid == user_uuid,
+        TravelFootprint.trip_uuid == trip_uuid,
+    )
+    if not include_visits:
+        statement = statement.where(TravelFootprint.footprint_type != VISIT)
     footprints = db.scalars(
-        select(TravelFootprint)
-        .where(TravelFootprint.user_uuid == user_uuid, TravelFootprint.trip_uuid == trip_uuid)
-        .order_by(TravelFootprint.occurred_at.asc(), TravelFootprint.uuid.asc())
+        statement.order_by(TravelFootprint.occurred_at.asc(), TravelFootprint.uuid.asc())
     ).all()
     return [_to_footprint_response(footprint) for footprint in footprints]
 
@@ -401,30 +500,39 @@ def get_agent_footprints_by_date_range(
     ).all()
     trips = trip_rows[:safe_limit]
     trip_uuids = [row.uuid for row in trips]
-    checkin_rows = []
-    if trip_uuids:
-        # 如果范围内存在 GPS 足迹，只附带少量命名打卡作为地点证据，不传递 GPS 坐标。
-        checkin_rows = db.execute(
-            select(TravelFootprint, Trip.uuid)
-            .join(Trip, Trip.uuid == TravelFootprint.trip_uuid)
+
+    def named_rows(footprint_type: str) -> list[TravelFootprint]:
+        """读取范围内有名称的打卡或到访，多取一条用来判断是否截断。"""
+        return list(db.scalars(
+            select(TravelFootprint)
             .where(
                 TravelFootprint.user_uuid == user_uuid,
                 TravelFootprint.trip_uuid.in_(trip_uuids),
-                TravelFootprint.footprint_type == MANUAL_CHECKIN,
+                TravelFootprint.footprint_type == footprint_type,
                 TravelFootprint.occurred_at >= start_at,
                 TravelFootprint.occurred_at < end_at,
-                Trip.user_uuid == user_uuid,
-                Trip.deleted_at.is_(None),
             )
             .order_by(TravelFootprint.occurred_at.desc(), TravelFootprint.uuid.desc())
             .limit(safe_limit + 1)
-        ).all()
+        ))
+
+    # 如果范围内存在足迹，只附带少量有名称的打卡和到访作为地点证据，不传递坐标。
+    checkin_rows = named_rows(MANUAL_CHECKIN) if trip_uuids else []
+    visit_rows = named_rows(VISIT) if trip_uuids else []
     checkins_truncated = len(checkin_rows) > safe_limit
+    visits_truncated = len(visit_rows) > safe_limit
     checkins_by_trip: dict[str, list[dict[str, str | None]]] = {trip_uuid: [] for trip_uuid in trip_uuids}
-    for footprint, trip_uuid in checkin_rows[:safe_limit]:
-        checkins_by_trip[trip_uuid].append({
+    for footprint in checkin_rows[:safe_limit]:
+        checkins_by_trip[footprint.trip_uuid].append({
             "locationName": footprint.location_name or "未命名地点",
             "occurredAt": footprint.occurred_at.isoformat(),
+        })
+    visits_by_trip: dict[str, list[dict[str, str | None]]] = {trip_uuid: [] for trip_uuid in trip_uuids}
+    for footprint in visit_rows[:safe_limit]:
+        visits_by_trip[footprint.trip_uuid].append({
+            "locationName": footprint.location_name,
+            "arrivedAt": footprint.occurred_at.isoformat(),
+            "departedAt": footprint.ended_at.isoformat() if footprint.ended_at else None,
         })
     trips_truncated = len(trip_rows) > safe_limit
     return {
@@ -435,13 +543,18 @@ def get_agent_footprints_by_date_range(
                 "destination": row.destination,
                 "automaticSampleCount": int(row.automatic_sample_count or 0),
                 "checkins": checkins_by_trip[row.uuid],
+                "importedVisits": visits_by_trip[row.uuid],
             }
             for row in trips
         ],
-        "truncated": trips_truncated or checkins_truncated,
+        "truncated": trips_truncated or checkins_truncated or visits_truncated,
         "tripsTruncated": trips_truncated,
         "checkinsTruncated": checkins_truncated,
-        "groundingNote": "GPS 采样数量不能证明具体到访地点；行程目的地是行程声明，不等于实际到访；确认到访的地点名称仅来自手动打卡。若结果已截断，不能将当前列表表述为完整记录。",
+        "importedVisitsTruncated": visits_truncated,
+        "groundingNote": (
+            "GPS 采样数量不证明具体到访地点；行程目的地是行程声明，不等于实际到访；确认到访的地点名称仅来自手动打卡。"
+            "importedVisits 由其他 App 识别，未经用户当场确认。若结果已截断，不能将当前列表表述为完整记录。"
+        ),
     }
 
 
@@ -546,6 +659,8 @@ def create_checkin_footprint(db: Session, user_uuid: str, payload: CheckinCreate
         location_name=payload.location_name,
         note=payload.note,
         occurred_at=checked_at.astimezone(UTC).replace(tzinfo=None),
+        data_source=payload.data_source,
+        import_batch_uuid=payload.import_batch_uuid,
         created_at=utc_now_naive(),
     )
     db.add(checkin)

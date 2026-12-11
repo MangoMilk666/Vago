@@ -1,6 +1,6 @@
 """旅行足迹 HTTP API。"""
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Query
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
@@ -14,6 +14,7 @@ from app.footprints.schemas import (
     LocationSyncRequest,
     LocationSyncResponse,
     TravelFootprintResponse,
+    VisitSyncRequest,
 )
 from app.shared.responses import ApiResponse, success
 
@@ -44,11 +45,32 @@ def list_trip_locations(
 @router.get("/trips/{trip_uuid}/observations", response_model=ApiResponse[list[TravelFootprintResponse]], include_in_schema=False)
 def list_trip_footprints(
     trip_uuid: str,
+    include_visits: bool = Query(default=False, alias="includeVisits"),
     db: Session = Depends(get_db),
     user_uuid: str = Depends(get_current_user_uuid),
 ) -> ApiResponse[list[TravelFootprintResponse]]:
     """读取行程的统一足迹点位，供客户端构建路线与独立打卡标记。"""
-    return success(service.list_trip_footprints(db, user_uuid, trip_uuid))
+    return success(service.list_trip_footprints(db, user_uuid, trip_uuid, include_visits=include_visits))
+
+
+@router.post("/visits/sync", response_model=ApiResponse[LocationSyncResponse])
+def sync_visits(
+    payload: VisitSyncRequest,
+    db: Session = Depends(get_db),
+    user_uuid: str = Depends(get_current_user_uuid),
+) -> ApiResponse[LocationSyncResponse]:
+    """接收一批从其他 App 导入的到访。"""
+    return success(service.sync_visits(db, user_uuid, payload), "到访同步成功")
+
+
+@router.delete("/import-batches/{batch_uuid}", response_model=ApiResponse[int])
+def delete_import_batch(
+    batch_uuid: str,
+    db: Session = Depends(get_db),
+    user_uuid: str = Depends(get_current_user_uuid),
+) -> ApiResponse[int]:
+    """撤销一次导入：删除该批次已上传的足迹，返回删除数量。"""
+    return success(service.delete_import_batch(db, user_uuid, batch_uuid), "已删除这次导入的足迹")
 
 
 @router.get("/trips/{trip_uuid}/checkins", response_model=ApiResponse[list[CheckinResponse]])
