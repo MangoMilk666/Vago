@@ -109,10 +109,18 @@ struct TransportLegForm: View {
         }
     }
 
-    let tripUuid: String
     let leg: TransportLeg?
+    // 如果指定了方式，不显示方式选择。
+    let fixedMode: TransportMode?
+    let onSave: (TransportLeg) -> Void
     @EnvironmentObject private var tripContext: TripContextStore
     @Environment(\.dismiss) private var dismiss
+    // 用户选择的所属行程；为 nil 时按出发日期推荐。
+    @State private var chosenTrip: TransportTripChoice?
+    // 用户输入的新行程名称；为 nil 时使用出发地和目的地。
+    @State private var newTripTitle: String?
+    // 保存失败后重试时仍使用同一个编号。
+    @State private var newTripUuid = StableIdentifier.hex(UUID())
     @State private var mode: TransportMode
     @State private var departure: Endpoint
     @State private var arrival: Endpoint
@@ -127,10 +135,16 @@ struct TransportLegForm: View {
     @State private var notes: String
     @State private var errorMessage = ""
 
-    init(tripUuid: String, leg: TransportLeg?) {
-        self.tripUuid = tripUuid
+    /// tripUuid 为 nil 时，所属行程按出发日期推荐。
+    init(
+        tripUuid: String?, leg: TransportLeg?, fixedMode: TransportMode? = nil,
+        onSave: @escaping (TransportLeg) -> Void = { _ in }
+    ) {
         self.leg = leg
-        _mode = State(initialValue: leg?.mode ?? .flight)
+        self.fixedMode = fixedMode
+        self.onSave = onSave
+        _chosenTrip = State(initialValue: tripUuid.map { .existing($0) })
+        _mode = State(initialValue: leg?.mode ?? fixedMode ?? .flight)
         let now = Date()
         _departure = State(initialValue: leg.map {
             Endpoint(
@@ -158,12 +172,15 @@ struct TransportLegForm: View {
     var body: some View {
         NavigationStack {
             Form {
-                Picker("方式", selection: $mode) {
-                    ForEach(TransportMode.allCases) { Text($0.title).tag($0) }
+                if fixedMode == nil {
+                    Picker("方式", selection: $mode) {
+                        ForEach(TransportMode.allCases) { Text($0.title).tag($0) }
+                    }
+                    .pickerStyle(.segmented)
                 }
-                .pickerStyle(.segmented)
                 endpointSection("出发", $departure)
                 endpointSection("到达", $arrival)
+                tripSection
                 Section("班次") {
                     TextField(mode == .flight ? "航班号（可选）" : "车次（可选）", text: $serviceNumber)
                         .textInputAutocapitalization(.characters)
@@ -186,15 +203,70 @@ struct TransportLegForm: View {
             }
             .autocorrectionDisabled()
             .themedScrollBackground()
-            .navigationTitle(leg == nil ? "添加交通行程" : "编辑交通行程")
+            .navigationTitle((leg == nil ? "添加" : "编辑") + (fixedMode == .flight ? "航班" : "交通行程"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("保存", action: save).disabled(!hasPlaces || problem != nil)
+                    Button("保存", action: save).disabled(!hasPlaces || tripChoice == nil || problem != nil)
                 }
             }
         }
+    }
+
+    // MARK: - 所属行程
+
+    private var departureDay: Date { CalendarDay.day(containing: departure.date, in: departure.zone) }
+    private var arrivalDay: Date { CalendarDay.day(containing: arrival.date, in: arrival.zone) }
+
+    /// 用户选择的行程；没有选择时按出发日期推荐。已在网页端删除的行程不能上传，不推荐。
+    private var tripChoice: TransportTripChoice? {
+        chosenTrip ?? .suggestion(
+            trips: tripContext.trips.filter { !tripContext.removedOnServerUuids.contains($0.uuid) },
+            departureDay: departureDay
+        )
+    }
+
+    private var tripTitle: String {
+        newTripTitle ?? "\(placeName(departure).nonBlank ?? "出发地") → \(placeName(arrival).nonBlank ?? "目的地")"
+    }
+
+    /// 要保存的地点名称；已知机场使用机场表中的大写三字码。
+    private func placeName(_ endpoint: Endpoint) -> String {
+        let name = endpoint.place.trimmingCharacters(in: .whitespacesAndNewlines)
+        return mode == .flight ? AirportDirectory.airport(name)?.code ?? name : name
+    }
+
+    private var tripSection: some View {
+        Section {
+            Picker("所属行程", selection: Binding { tripChoice } set: { chosenTrip = $0 }) {
+                // 多份行程包含出发日期时没有推荐，由用户选择。
+                if tripChoice == nil { Text("请选择").tag(TransportTripChoice?.none) }
+                Text("新建行程").tag(TransportTripChoice?.some(.new))
+                ForEach(tripContext.trips) { trip in
+                    Text(tripLabel(trip)).tag(TransportTripChoice?.some(.existing(trip.uuid)))
+                }
+            }
+            .pickerStyle(.navigationLink)
+            if tripChoice == .new {
+                TextField("行程名称", text: Binding { tripTitle } set: { newTripTitle = $0 })
+            }
+        } footer: {
+            switch tripChoice {
+            case nil:
+                Text("有多份行程包含出发日期，请选择一份。")
+            case .new:
+                Text("将新建行程，日期为 \(CalendarDay.displayText(min(departureDay, arrivalDay))) 至 \(CalendarDay.displayText(max(departureDay, arrivalDay)))。")
+            case .existing:
+                EmptyView()
+            }
+        }
+    }
+
+    private func tripLabel(_ trip: Trip) -> String {
+        let dates = "\(CalendarDay.displayText(trip.startDate)) 至 \(CalendarDay.displayText(trip.endDate))"
+        let note = tripContext.removedOnServerUuids.contains(trip.uuid) ? "，已在网页端删除，只保存在本机" : ""
+        return "\(trip.title)（\(dates)\(note)）"
     }
 
     private func endpointSection(_ title: String, _ endpoint: Binding<Endpoint>) -> some View {
@@ -206,6 +278,11 @@ struct TransportLegForm: View {
                     // 如果填写了已知机场，时区随机场改变。
                     if let airport { endpoint.wrappedValue.zone = airport.timeZone }
                 }
+            if mode == .flight {
+                NavigationLink("查找机场") {
+                    AirportSearchView { endpoint.wrappedValue.place = $0.code }
+                }
+            }
             DatePicker("当地时间", selection: endpoint.wallTime)
                 .environment(\.timeZone, .gmt)
             NavigationLink {
@@ -242,6 +319,10 @@ struct TransportLegForm: View {
         if let tooLong = texts.first(where: { $0.1.unicodeScalars.count > $0.2 }) {
             return "\(tooLong.0)不能超过 \(tooLong.2) 个字"
         }
+        if tripChoice == .new, hasPlaces {
+            if tripTitle.nonBlank == nil { return "请填写行程名称" }
+            if tripTitle.unicodeScalars.count > 100 { return "行程名称不能超过 100 个字" }
+        }
         if arrival.date <= departure.date { return "到达时间必须晚于出发时间" }
         if let price = price.nonBlank, !TransferLimit.isAmount(price) { return "票价请只填写数字，最多两位小数" }
         if mode == .train, !Self.isCoordinateValid(departure) || !Self.isCoordinateValid(arrival) {
@@ -259,15 +340,31 @@ struct TransportLegForm: View {
 
     private func save() {
         func place(_ endpoint: Endpoint) -> (name: String, latitude: Double?, longitude: Double?) {
-            let name = endpoint.place.trimmingCharacters(in: .whitespacesAndNewlines)
+            let name = placeName(endpoint)
             guard mode == .flight else { return (name, Double(endpoint.latitude), Double(endpoint.longitude)) }
             let airport = AirportDirectory.airport(name)
-            return (airport?.code ?? name, airport?.latitude, airport?.longitude)
+            return (name, airport?.latitude, airport?.longitude)
         }
         let from = place(departure)
         let to = place(arrival)
+        let tripUuid: String
+        let newTrip: Trip?
+        switch tripChoice {
+        case let .existing(uuid):
+            tripUuid = uuid
+            newTrip = nil
+        case .new:
+            tripUuid = newTripUuid
+            newTrip = TransportTripChoice.newTrip(
+                uuid: newTripUuid, title: tripTitle.trimmingCharacters(in: .whitespacesAndNewlines),
+                departureDay: departureDay, arrivalDay: arrivalDay,
+                today: CalendarDay.day(containing: Date(), in: .current)
+            )
+        case nil:
+            return
+        }
         do {
-            try tripContext.saveLeg(TransportLeg(
+            let saved = TransportLeg(
                 uuid: leg?.uuid ?? StableIdentifier.hex(UUID()), tripUuid: tripUuid, mode: mode,
                 carrier: carrier.nonBlank, serviceNumber: serviceNumber.nonBlank,
                 departurePlace: from.name, departureLatitude: from.latitude, departureLongitude: from.longitude,
@@ -280,7 +377,9 @@ struct TransportLegForm: View {
                 price: price.nonBlank, currency: price.nonBlank == nil ? nil : currency,
                 notes: notes.nonBlank, dataSource: leg?.dataSource ?? DataSource.vago,
                 importBatchUuid: leg?.importBatchUuid
-            ))
+            )
+            try tripContext.saveLeg(saved, creating: newTrip)
+            onSave(saved)
             dismiss()
         } catch {
             errorMessage = error.localizedDescription

@@ -95,10 +95,16 @@ final class TripContextStore: ObservableObject {
         onLocalEdit?()
     }
 
-    func saveLeg(_ leg: TransportLeg) throws {
+    /// 保存交通行程；newTrip 是为它新建的行程，两者同时保存。
+    func saveLeg(_ leg: TransportLeg, creating newTrip: Trip? = nil) throws {
         guard let userUuid else { throw TripStorageError.signedOut }
-        try store.saveLocal(leg, userUuid: userUuid)
-        transportLegs = try store.legs(userUuid: userUuid)
+        try store.saveLocal(leg, creating: newTrip, userUuid: userUuid)
+        // 如果新建了行程，行程列表也要更新。
+        if newTrip == nil {
+            transportLegs = try store.legs(userUuid: userUuid)
+        } else {
+            try reload()
+        }
         onLocalEdit?()
     }
 

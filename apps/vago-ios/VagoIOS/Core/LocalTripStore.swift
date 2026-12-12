@@ -441,9 +441,24 @@ final class LocalTripStore {
             .sorted { $0.departureAt == $1.departureAt ? $0.uuid < $1.uuid : $0.departureAt < $1.departureAt }
     }
 
-    func saveLocal(_ leg: TransportLeg, userUuid: String, now: Date = Date()) throws {
-        try writeLocal(leg, userUuid: userUuid, now: now)
-        try context.save()
+    /// 保存交通行程。newTrip 是为它新建的行程，两者一次保存，失败时都不写入。
+    func saveLocal(
+        _ leg: TransportLeg, creating newTrip: Trip? = nil, userUuid: String, now: Date = Date()
+    ) throws {
+        do {
+            if var newTrip {
+                newTrip.createdAt = now
+                newTrip.updatedAt = now
+                context.insert(LocalTripRecord(
+                    userUuid: userUuid, trip: newTrip, isPendingUpload: true, isOnServer: false
+                ))
+            }
+            try writeLocal(leg, userUuid: userUuid, now: now)
+            try context.save()
+        } catch {
+            context.rollback()
+            throw error
+        }
     }
 
     /// 删除交通行程；服务端还没有的直接移除，其余先标记，等服务端删除后再移除。

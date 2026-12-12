@@ -481,6 +481,7 @@ struct TravelMapControls: View {
     let onToggleFootprintSamples: () -> Void
     let onLocate: () -> Void
     let onCheckIn: () -> Void
+    let onShowTransport: () -> Void
     @State private var isConnectionStatusExpanded = false
 
     var body: some View {
@@ -550,6 +551,13 @@ struct TravelMapControls: View {
                     .accessibilityLabel("刷新足迹数据")
                 }
             }
+
+            // 放在第二行，避免挤压左侧的行程名称。
+            Button("交通路线", systemImage: "airplane", action: onShowTransport)
+                .labelStyle(.iconOnly)
+                .mapOverlaySurface()
+                .accessibilityHint("在地球上查看全部飞行记录")
+                .frame(maxWidth: .infinity, alignment: .trailing)
 
             if isConnectionStatusExpanded {
                 VStack(alignment: .leading, spacing: 4) {

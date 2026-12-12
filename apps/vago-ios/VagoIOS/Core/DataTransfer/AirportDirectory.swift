@@ -37,7 +37,21 @@ enum AirportDirectory {
         }
     }()
 
+    private static let sortedAirports = airports.values.sorted { $0.code < $1.code }
+
     static func airport(_ code: String) -> Airport? {
         airports[code.trimmingCharacters(in: .whitespaces).uppercased()]
+    }
+
+    /// 按三字码或英文名称查找，三字码匹配的排在前面，最多返回 50 个。
+    static func search(_ query: String) -> [Airport] {
+        let text = query.trimmingCharacters(in: .whitespaces)
+        guard !text.isEmpty else { return [] }
+        let byCode = sortedAirports.filter { $0.code.hasPrefix(text.uppercased()) }
+        let codes = Set(byCode.map(\.code))
+        let byName = sortedAirports.filter {
+            !codes.contains($0.code) && $0.name.localizedCaseInsensitiveContains(text)
+        }
+        return Array((byCode + byName).prefix(50))
     }
 }

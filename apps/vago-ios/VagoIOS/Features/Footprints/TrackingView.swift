@@ -17,6 +17,7 @@ struct TrackingView: View {
     @State private var isPreparingCheckin = false
     @State private var isTrackingSheetPresented = false
     @State private var isCheckinSheetPresented = false
+    @State private var isTransportPresented = false
     // 被点击的手动打卡会驱动详情 sheet；自动 GPS 点没有详情编辑入口。
     @State private var selectedCheckin: FootprintDisplayPoint?
     @State private var checkinDetailError = ""
@@ -39,9 +40,19 @@ struct TrackingView: View {
             if let trip = tripContext.recordingTrip {
                 mapContent(for: trip)
             } else {
-                ContentUnavailableView("尚未选择记录行程", systemImage: "location.slash", description: Text("足迹必须归属于一份行程。请先创建行程，并在行程详情中设为足迹记录行程。"))
+                ContentUnavailableView {
+                    Label("尚未选择记录行程", systemImage: "location.slash")
+                } description: {
+                    Text("足迹必须归属于一份行程。请先创建行程，并在行程详情中设为足迹记录行程。")
+                } actions: {
+                    // 查看飞行记录不需要选择记录行程。
+                    Button("交通路线", systemImage: "airplane") { isTransportPresented = true }
+                }
             }
         }
+        .fullScreenCover(isPresented: $isTransportPresented) { TransportHubView() }
+        // 交通路线也有底部标签；外层标签栏被遮住后旁白仍会读到它，所以先隐藏。
+        .toolbar(isTransportPresented ? .hidden : .visible, for: .tabBar)
         // 让 Tab 内的每一种状态都按屏幕可用空间布局，而不是跟随内容高度收缩。
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .task(id: tripContext.recordingTrip?.uuid) { showRecordingTrip() }
@@ -112,7 +123,8 @@ struct TrackingView: View {
                 },
                 onCheckIn: {
                     Task { await prepareCheckin() }
-                }
+                },
+                onShowTransport: { isTransportPresented = true }
             )
         }
         // Map 画布可延伸到 TabBar 下方，但浮层保持在系统计算的安全区内。

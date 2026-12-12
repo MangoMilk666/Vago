@@ -16,6 +16,7 @@ Vago 的原生 iOS 基础客户端。它使用 **Swift + SwiftUI**，直接调�
 - 在“我的”页面独立选择跟随系统、日间模式或夜间模式；外观选择保存在本机，与主题配色组合生效；
 - GPS 足迹与手动打卡默认只保存在本机，用户可在“我的 > 足迹”中打开云端上传；
 - 在“我的 > 数据”中导出行程、足迹、飞行和火车记录，或导入 Vago 与 Dots of Life 的 JSON、CSV 文件，并可撤销某次导入；
+- 在“记录”页点击飞机按钮打开交通路线界面，在可旋转、可缩放的立体地球上查看全部飞行航线，按年份筛选统计和机票，并添加、修改、删除航班，规则见[iOS 交通路线界面设计](../../docs/modules/transport/README.md)；
 - 足迹分为持续（自动）记录和手动记录两种模式：定位权限为“始终”且“我的 > 足迹”中的开关打开时自动记录，其他情况在地图页手动开始和停止；
 - Agent 聊天页可用原生 MapKit 搜索地点、比较路线并查看可交互地图；点击地点搜索结果后会保持起终点已选状态，直到用户修改地点；选中路线可作为注明未经服务端核验的文字带入聊天输入框；在中国大陆也可填写日期与停留时间，由 FastAPI 重新查询对应的高德路线，保存到当前会话的候选版本并回读校验结果，成功后显示版本号和保存的路线摘要。地图上的 Apple 路线仍仅供设备预览；
 - iOS 与 Web 使用 FastAPI 同一套领域 API 和 JWT 协议。
@@ -41,7 +42,8 @@ apps/vago-ios/
 │   ├── App/                 # App 入口、全局会话注入、根导航
 │   ├── Core/                # API、认证、Keychain、网络模型等跨页面基础能力
 │   ├── Features/            # 业务页面，按 Auth / Trips / Profile 分组
-│   └── Resources/           # 图片、字符串、本地资源；airports.csv 是导入航班用的机场表
+│   └── Resources/           # 图片、字符串、本地资源；airports.csv 是机场表，land.usdz 是地球的陆地网格
+├── Tools/                   # 生成资源文件的脚本，不编译进 App
 └── README.md
 ```
 
@@ -179,6 +181,38 @@ xcodebuild \
 ```
 
 `-derivedDataPath` 将 Xcode 缓存放到临时目录，便于 CI 或受限环境构建。实际安装到真机仍必须启用代码签名。
+
+## 重新生成地球的陆地网格
+
+`land.usdz` 已经随仓库提供，只有更换地图数据时才需要重新生成。数据来自 Natural Earth 1:50m 的 Land（`ne_50m_land.zip`）和 Lakes + Reservoirs（`ne_50m_lakes.zip`），属于公有领域。转换需要 GDAL 的 `ogr2ogr`。
+
+先在 `apps/vago-ios/Tools` 建立虚拟环境并安装脚本使用的库：
+
+```bash
+python3 -m venv .venv
+```
+
+```bash
+.venv/bin/pip install shapely mapbox-earcut usd-core
+```
+
+把两个压缩包放在同一个目录，在该目录中转换为 GeoJSON：
+
+```bash
+ogr2ogr -f GeoJSON -select "" land.geojson /vsizip/ne_50m_land.zip
+```
+
+```bash
+ogr2ogr -f GeoJSON -select "" lakes.geojson /vsizip/ne_50m_lakes.zip
+```
+
+最后在仓库根目录生成网格，前两个参数换成上一步文件的路径：
+
+```bash
+apps/vago-ios/Tools/.venv/bin/python apps/vago-ios/Tools/build_land_mesh.py land.geojson lakes.geojson apps/vago-ios/VagoIOS/Resources/land.usdz
+```
+
+生成后运行 `TransportTests`，其中会检查网格的半径和三角形大小。
 
 ## 常见问题
 

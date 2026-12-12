@@ -10,7 +10,7 @@
 | [架构说明](architecture.md) | 当前原则与目标设计 | 系统边界、数据流和 Agent 演进方向；阶段表不是实时进度 |
 | [Agent Runtime 设计](modules/agent/agent-runtime.md) | 当前实现与目标设计 | Agent 工具、事件、上下文和后续工作，文内区分已实现与目标 |
 | [数据导入与导出设计](modules/data-transfer/README.md) | 当前实现设计 | 行程、足迹与交通行程的 CSV/JSON 格式、Dots of Life 字段对应、去重与撤销 |
-| [iOS 交通路线界面设计](modules/transport/README.md) | 目标设计，尚未实现 | 可旋转、可缩放的立体地球，飞行航线、统计、机票展示与增删改 |
+| [iOS 交通路线界面设计](modules/transport/README.md) | 飞行子页面已实现，地点、统计和火车尚未开放 | 可旋转、可缩放的立体地球，飞行航线、统计、机票展示与增删改 |
 | [登录与身份认证设计](modules/authentication/README.md) | 当前实现设计 | 手机号与 OAuth 登录、JWT 会话、客户端凭据保存和用户身份校验 |
 
 ## 开发参考
