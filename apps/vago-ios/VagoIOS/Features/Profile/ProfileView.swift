@@ -60,6 +60,13 @@ struct ProfileView: View {
                         Text("关闭时，GPS 足迹和打卡只保存在本机，卸载 App 会一并删除，网页端、Agent 和旅行回忆也读取不到。关闭开关不会删除已经上传的足迹。")
                     }
                 }
+                if let userUuid = session.profile?.uuid {
+                    Section("数据") {
+                        NavigationLink("导入数据") { ImportView(userUuid: userUuid) }
+                        NavigationLink("导出数据") { ExportView(userUuid: userUuid) }
+                        NavigationLink("导入记录") { ImportHistoryView(userUuid: userUuid) }
+                    }
+                }
                 Section("外观") {
                     Picker("外观模式", selection: $selectedAppearance) {
                         ForEach(AppAppearance.allCases) { option in
@@ -91,7 +98,7 @@ struct ProfileView: View {
             Button("取消", role: .cancel) {}
             Button("上传") { sync.setFootprintUploadEnabled(true) }
         } message: {
-            Text("本机所有行程中尚未上传的 GPS 足迹和打卡都会上传到 Vago 服务端，之后的新足迹也会自动上传。")
+            Text("本机所有行程中尚未上传的 GPS 足迹、打卡和导入的到访都会上传到 Vago 服务端，之后的新足迹也会自动上传。")
         }
         .alert("确认退出登录？", isPresented: $isLogoutConfirmationPresented) {
             Button("取消", role: .cancel) {}

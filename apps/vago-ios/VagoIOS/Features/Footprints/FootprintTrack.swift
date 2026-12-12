@@ -53,7 +53,7 @@ struct FootprintTrack: Identifiable {
     let paths: [Path]
     // 相距很远的两个相邻点只能推断为连续，画成虚线。
     let inferredEdges: [[CGPoint]]
-    let stays: [FootprintStay]
+    var stays: [FootprintStay]
     // 整段只剩一个自动点时没有线可画，单独显示成小圆点。
     let isolatedCoordinate: CLLocationCoordinate2D?
 }

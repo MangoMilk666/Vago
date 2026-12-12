@@ -8,6 +8,8 @@ final class TripContextStore: ObservableObject {
     @Published private(set) var recordingTrip: Trip?
     // 已在网页端删除、因为本机还有足迹而保留的行程。
     @Published private(set) var removedOnServerUuids: Set<String> = []
+    // 当前账号全部行程的飞行和火车，按出发时间排列。
+    @Published private(set) var transportLegs: [TransportLeg] = []
     // 日程内容变化后增加，详情页据此重新读取。
     @Published private(set) var daysRevision = 0
     @Published private(set) var storageError: String?
@@ -44,6 +46,7 @@ final class TripContextStore: ObservableObject {
         let records = try store.trips(userUuid: userUuid)
         trips = records.map(\.trip)
         removedOnServerUuids = Set(records.filter(\.isRemovedOnServer).map(\.uuid))
+        transportLegs = try store.legs(userUuid: userUuid)
         daysRevision += 1
         storageError = nil
         updateRecordingTrip(for: userUuid)
@@ -59,7 +62,12 @@ final class TripContextStore: ObservableObject {
         trips = []
         recordingTrip = nil
         removedOnServerUuids = []
+        transportLegs = []
         storageError = nil
+    }
+
+    func transportLegs(tripUuid: String) -> [TransportLeg] {
+        transportLegs.filter { $0.tripUuid == tripUuid }
     }
 
     // MARK: - 创建和编辑
@@ -84,6 +92,20 @@ final class TripContextStore: ObservableObject {
         guard let userUuid else { throw TripStorageError.signedOut }
         try store.saveLocal(day, userUuid: userUuid, tripUuid: tripUuid)
         daysRevision += 1
+        onLocalEdit?()
+    }
+
+    func saveLeg(_ leg: TransportLeg) throws {
+        guard let userUuid else { throw TripStorageError.signedOut }
+        try store.saveLocal(leg, userUuid: userUuid)
+        transportLegs = try store.legs(userUuid: userUuid)
+        onLocalEdit?()
+    }
+
+    func deleteLeg(uuid: String) throws {
+        guard let userUuid else { throw TripStorageError.signedOut }
+        try store.removeLeg(uuid: uuid, userUuid: userUuid)
+        transportLegs = try store.legs(userUuid: userUuid)
         onLocalEdit?()
     }
 

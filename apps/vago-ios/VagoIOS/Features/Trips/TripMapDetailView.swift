@@ -4,6 +4,7 @@ import SwiftUI
 struct TripMapDetailView: View {
     @EnvironmentObject private var session: SessionStore
     @EnvironmentObject private var sync: CloudSyncStore
+    @EnvironmentObject private var tripContext: TripContextStore
     @ObservedObject private var footprintStore = LocalFootprintStore.shared
     @StateObject private var footprintRepository = FootprintRepository()
     let trip: Trip
@@ -12,10 +13,13 @@ struct TripMapDetailView: View {
     // 仅控制自动 GPS 圆点图层；轨迹折线与手动打卡标记始终保留。
     @State private var areFootprintSamplesVisible = false
 
+    private var transportLegs: [TransportLeg] { tripContext.transportLegs(tripUuid: trip.uuid) }
+
     var body: some View {
         ZStack(alignment: .top) {
             TravelMapCanvas(
                 locations: footprintRepository.displayPoints,
+                transportLegs: transportLegs,
                 currentLocation: nil,
                 locateRequestID: 0,
                 areFootprintSamplesVisible: areFootprintSamplesVisible,
@@ -25,7 +29,7 @@ struct TripMapDetailView: View {
             .ignoresSafeArea(edges: .bottom)
 
             // 如果本机已有足迹，直接显示地图，不等待网络。
-            if footprintRepository.displayPoints.isEmpty {
+            if footprintRepository.displayPoints.isEmpty, transportLegs.isEmpty {
                 if isLoading {
                     ProgressView("正在读取旅行地图")
                         .padding()

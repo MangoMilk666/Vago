@@ -1,3 +1,4 @@
+import OSLog
 import SwiftUI
 
 /// 系统因位置变化在后台启动 App 时可能不显示界面，所以在启动回调里创建定位对象，立刻恢复足迹记录。
@@ -41,6 +42,12 @@ struct VagoIOSApp: App {
                 .environmentObject(sync)
                 // .task 会随根视图出现执行异步恢复逻辑，不阻塞首屏渲染。
                 .task {
+                    do {
+                        // 上次导出时如果 App 被系统结束，临时文件可能还在。
+                        try ExportBuilder.removeFiles()
+                    } catch {
+                        Logger().error("导出临时文件没有删除：\(error.localizedDescription)")
+                    }
                     await session.restoreSession()
                 }
                 .onChange(of: scenePhase) { _, newPhase in

@@ -237,8 +237,11 @@ struct TripCreateRequest: Encodable {
     let destination: String?
     let startDate: String
     let endDate: String
+    // 重新导入曾在网页端删除的行程时为 true，服务端会恢复原行程。
+    let restoreDeleted: Bool
 
-    init(trip: Trip) {
+    init(trip: Trip, restoreDeleted: Bool) {
+        self.restoreDeleted = restoreDeleted
         uuid = trip.uuid
         title = trip.title
         destination = trip.destination
@@ -257,6 +260,8 @@ struct ItineraryDay: Codable, Identifiable {
     var mealBreakfast: String? = nil
     var mealLunch: String? = nil
     var mealDinner: String? = nil
+    // 十进制文本，按接口返回的内容保存；目前只在网页端编辑。
+    var budgetDay: String? = nil
     var notes: String? = nil
     var spots: [ItinerarySpot] = []
     var updatedAt: Date? = nil
@@ -265,8 +270,22 @@ struct ItineraryDay: Codable, Identifiable {
 
     /// 判断这一天是否没有任何安排。
     var isEmpty: Bool {
-        let texts = [transportation, accommodation, mealBreakfast, mealLunch, mealDinner, notes]
+        let texts = [transportation, accommodation, mealBreakfast, mealLunch, mealDinner, budgetDay, notes]
         return spots.isEmpty && texts.allSatisfy { $0?.isEmpty != false }
+    }
+
+    /// 判断安排是否与另一天相同，不比较第几天、地点编号和修改时间；没有内容和空文字视为相同。
+    func hasSameContent(as other: ItineraryDay) -> Bool {
+        func texts(_ day: ItineraryDay) -> [String] {
+            [day.transportation, day.accommodation, day.mealBreakfast, day.mealLunch, day.mealDinner, day.notes]
+                .map { $0 ?? "" }
+        }
+        let budget = budgetDay.flatMap { Decimal(string: $0) }
+        let otherBudget = other.budgetDay.flatMap { Decimal(string: $0) }
+        return texts(self) == texts(other) && budget == otherBudget && spots.elementsEqual(other.spots) {
+            $0.name == $1.name && ($0.address ?? "") == ($1.address ?? "") && $0.category == $1.category
+                && $0.durationMinutes == $1.durationMinutes && ($0.notes ?? "") == ($1.notes ?? "")
+        }
     }
 }
 
@@ -293,12 +312,12 @@ struct TripDays: Decodable {
     let days: [ItineraryDay]
 }
 
-/// 上传手机上编辑过的一天日程。预算目前只在网页端编辑，不写入请求，服务端会保留原值。
+/// 上传手机上编辑过的一天日程。手机没有预算时不写入请求，服务端会保留原值。
 struct ItineraryDayUpdateRequest: Encodable {
     let day: ItineraryDay
 
     private enum CodingKeys: String, CodingKey {
-        case transportation, accommodation, mealBreakfast, mealLunch, mealDinner, notes, spots
+        case transportation, accommodation, mealBreakfast, mealLunch, mealDinner, budgetDay, notes, spots
     }
 
     func encode(to encoder: Encoder) throws {
@@ -309,6 +328,7 @@ struct ItineraryDayUpdateRequest: Encodable {
         try container.encode(day.mealBreakfast, forKey: .mealBreakfast)
         try container.encode(day.mealLunch, forKey: .mealLunch)
         try container.encode(day.mealDinner, forKey: .mealDinner)
+        try container.encodeIfPresent(day.budgetDay, forKey: .budgetDay)
         try container.encode(day.notes, forKey: .notes)
         try container.encode(day.spots, forKey: .spots)
     }
@@ -323,8 +343,12 @@ struct LocationSampleUpload: Encodable {
     let speedMps: Double?
     let trackingSegmentUuid: String?
     let recordedAt: Date
+    let dataSource: String
+    let importBatchUuid: String?
 
     init(footprint: TravelFootprint) {
+        dataSource = footprint.source
+        importBatchUuid = footprint.importBatchUuid
         // 服务端按原文区分大小写去重。旧版本上传的是大写编号，这里保持一致，升级后重传不会产生重复点。
         clientUuid = UUID(uuidString: footprint.clientEventUuid)?.uuidString ?? footprint.clientEventUuid
         latitude = footprint.latitude
@@ -333,6 +357,35 @@ struct LocationSampleUpload: Encodable {
         speedMps = footprint.speedMps
         trackingSegmentUuid = footprint.trackingSegmentUuid
         recordedAt = footprint.occurredAt
+    }
+}
+
+/// 上传一次从其他 App 导入的到访。
+struct VisitUpload: Encodable {
+    let clientEventUuid: String
+    let locationName: String
+    let address: String?
+    let note: String?
+    let latitude: Double
+    let longitude: Double
+    let accuracyM: Double?
+    let startedAt: Date
+    let endedAt: Date?
+    let dataSource: String
+    let importBatchUuid: String?
+
+    init(footprint: TravelFootprint) {
+        clientEventUuid = footprint.clientEventUuid
+        locationName = footprint.locationName ?? "未命名地点"
+        address = footprint.address
+        note = footprint.note
+        latitude = footprint.latitude
+        longitude = footprint.longitude
+        accuracyM = footprint.accuracyM
+        startedAt = footprint.occurredAt
+        endedAt = footprint.endedAt
+        dataSource = footprint.source
+        importBatchUuid = footprint.importBatchUuid
     }
 }
 
@@ -392,6 +445,8 @@ struct CheckinRequest: Encodable {
     // 正在记录时携带当前段，允许打卡作为真实路线顶点；未记录时为空以避免伪造连线。
     let trackingSegmentUuid: String?
     let checkedAt: Date
+    let dataSource: String
+    let importBatchUuid: String?
 }
 
 /// 手动打卡详情面板保存时的可编辑字段；坐标与发生时间不在该请求中。
@@ -404,13 +459,22 @@ struct CheckinUpdateRequest: Encodable {
 enum TravelFootprintType: String, Decodable {
     case automaticGPS = "AUTO_GPS"
     case manualCheckin = "MANUAL_CHECKIN"
+    // 从其他 App 导入的到访，带起止时间，未经用户当场确认。
+    case visit = "VISIT"
+}
+
+/// 足迹和交通行程来自哪个 App，取值与服务端一致。
+enum DataSource {
+    static let vago = "VAGO"
+    static let dotsOfLife = "DOTS_OF_LIFE"
+    static let all: Set<String> = [vago, dotsOfLife]
 }
 
 /// FastAPI 返回的统一旅行足迹点位，供地图与旅行上下文读取事实。
 struct TravelFootprint: Decodable, Identifiable {
     let uuid: String
     let clientEventUuid: String
-    let tripUuid: String
+    var tripUuid: String
     let footprintType: TravelFootprintType
     let latitude: Double
     let longitude: Double
@@ -420,8 +484,15 @@ struct TravelFootprint: Decodable, Identifiable {
     let locationName: String?
     let note: String?
     let occurredAt: Date
+    // 到访的离开时间和地址，其他类型为空。
+    var endedAt: Date? = nil
+    var address: String? = nil
+    var dataSource: String? = nil
+    // 属于哪一次导入；App 自己记录的足迹为空。
+    var importBatchUuid: String? = nil
 
     var id: String { uuid }
+    var source: String { dataSource ?? DataSource.vago }
 
     /// 在手机上产生的足迹；上传前还没有服务端编号，uuid 暂时与手机生成的编号相同。
     static func local(

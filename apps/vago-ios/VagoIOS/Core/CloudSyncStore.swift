@@ -35,6 +35,8 @@ final class CloudSyncStore: ObservableObject {
     private var account: Account?
     // 同一时间只有一个同步任务；进行中又有新请求时，等当前一轮结束后继续处理。
     private var requestedWork: Set<Work> = []
+    // 正在导入或撤销导入，暂时不同步。
+    private var isPaused = false
     private var runningTask: Task<Void, Never>?
     private var uploadDelayTask: Task<Void, Never>?
     private var retryTask: Task<Void, Never>?
@@ -118,25 +120,78 @@ final class CloudSyncStore: ObservableObject {
         await run([.trips, .footprintUpload, .footprintDownload])
     }
 
+    /// 只同步行程、日程和交通行程；导入和导出前调用。
+    func syncTrips() async {
+        await run([.trips])
+    }
+
+    /// 读取多份行程在服务端的足迹，返回没有读取成功的行程编号。
+    func downloadFootprints(tripUuids: [String]) async -> [String] {
+        var failed: [String] = []
+        for uuid in tripUuids {
+            do {
+                try await downloadFootprints(tripUuid: uuid)
+            } catch {
+                failed.append(uuid)
+            }
+        }
+        return failed
+    }
+
     /// 读取某份行程在服务端的足迹，补充到本机。
     func downloadFootprints(tripUuid: String) async throws {
         guard let account else { return }
         // 如果行程还没有上传，服务端不会有它的足迹。
         guard let record = try trips.trip(userUuid: account.userUuid, tripUuid: tripUuid),
               record.isOnServer, !record.isRemovedOnServer else { return }
-        let remote: [TravelFootprint] = try await get("footprints/trips/\(tripUuid)/footprints", account: account)
+        let remote: [TravelFootprint] = try await get(
+            "footprints/trips/\(tripUuid)/footprints",
+            queryItems: [URLQueryItem(name: "includeVisits", value: "true")],
+            account: account
+        )
         footprints.mergeRemote(remote, userUuid: account.userUuid, tripUuid: tripUuid)
+    }
+
+    /// 等正在进行的同步结束后执行导入或撤销，期间不同步，避免两边同时改写同一批记录；完成后再同步。
+    func withSyncPaused(_ operation: () async throws -> Void) async throws {
+        isPaused = true
+        defer {
+            isPaused = false
+            Task { await run([.trips, .footprintUpload]) }
+        }
+        await runningTask?.value
+        try await operation()
+    }
+
+    /// 删除某次导入已经上传到服务端的足迹。
+    func deleteUploadedImport(batchUuid: String) async throws {
+        guard let account else { throw APIError.unauthorized }
+        let _: Int = try await send(
+            "footprints/import-batches/\(batchUuid)", "DELETE", [String: String](), account: account
+        )
+    }
+
+    /// 全量替换前清除服务端的旧数据，否则下次同步会把它们重新下载回来。
+    func clearServerData(_ kinds: Set<ImportKind>) async throws {
+        guard let account else { throw APIError.unauthorized }
+        try await client.requestWithoutResponse(
+            path: "travel-data/clear", method: "POST", body: TravelDataClearRequest(kinds: kinds),
+            tokenProvider: account.session
+        )
+        try ensureCurrent(account)
     }
 
     private func run(_ work: Set<Work>) async {
         guard account != nil else { return }
         requestedWork.formUnion(work)
+        // 如果正在导入，只记下要做的同步，导入结束后一起处理。
+        guard !isPaused else { return }
         if let runningTask {
             await runningTask.value
             return
         }
         let task = Task { [weak self] in
-            while let self, !Task.isCancelled, !self.requestedWork.isEmpty, let account = self.account {
+            while let self, !Task.isCancelled, !self.isPaused, !self.requestedWork.isEmpty, let account = self.account {
                 let current = self.requestedWork
                 self.requestedWork = []
                 await self.perform(current, account: account)
@@ -199,7 +254,11 @@ final class CloudSyncStore: ObservableObject {
 
         for record in try trips.tripsToUpload(userUuid: userUuid) where !record.isOnServer {
             do {
-                let created: Trip = try await send("travel/trips", "POST", TripCreateRequest(trip: record.trip), account: account)
+                let created: Trip = try await send(
+                    "travel/trips", "POST",
+                    TripCreateRequest(trip: record.trip, restoreDeleted: record.shouldRestoreOnServer),
+                    account: account
+                )
                 try trips.markOnServer(record)
                 remoteTrips.append(created)
             } catch let APIError.server(_, statusCode) where statusCode == 409 {
@@ -226,7 +285,36 @@ final class CloudSyncStore: ObservableObject {
                 errors.append(error)
             }
         }
+        errors += try await syncTransportLegs(account, remoteTripUuids: Set(remoteTrips.map(\.uuid)))
         try account.tripContext.reload()
+        return errors
+    }
+
+    /// 先合并服务端的交通行程，再上传或删除本机改过的；所属行程必须已在服务端。
+    private func syncTransportLegs(_ account: Account, remoteTripUuids: Set<String>) async throws -> [Error] {
+        let userUuid = account.userUuid
+        var errors: [Error] = []
+        let remoteLegs: [TransportLeg] = try await get("travel/transport-legs", account: account)
+        try trips.mergeRemote(remoteLegs, userUuid: userUuid, remoteTripUuids: remoteTripUuids)
+        for record in try trips.legsToUpload(userUuid: userUuid) {
+            let path = "travel/transport-legs/\(record.uuid)"
+            do {
+                if record.isRemovedLocally {
+                    try await client.requestWithoutResponse(
+                        path: path, method: "DELETE", body: [String: String](), tokenProvider: account.session
+                    )
+                    try ensureCurrent(account)
+                    try trips.confirmRemoval(record)
+                } else {
+                    let version = record.updatedAt
+                    let saved: TransportLeg = try await send(path, "PUT", record.leg(), account: account)
+                    try trips.confirmUpload(record, remote: saved, uploadedVersion: version)
+                }
+            } catch {
+                try Self.rethrowIfOffline(error)
+                errors.append(error)
+            }
+        }
         return errors
     }
 
@@ -264,7 +352,7 @@ final class CloudSyncStore: ObservableObject {
 
     // MARK: - 足迹
 
-    /// 上传还没有上传过的 GPS 点和打卡。上传后本机记录继续保留；还没有上传的行程，其足迹等行程上传后再传。
+    /// 上传还没有上传过的 GPS 点、打卡和导入的到访。上传后本机记录继续保留；还没有上传的行程，其足迹等行程上传后再传。
     private func uploadFootprints(_ account: Account) async throws -> [Error] {
         let userUuid = account.userUuid
         let uploadableTrips = Set(try trips.trips(userUuid: userUuid)
@@ -274,8 +362,19 @@ final class CloudSyncStore: ObservableObject {
         var errors: [Error] = []
         for (tripUuid, records) in Dictionary(grouping: pending, by: \.tripUuid) {
             let checkinType = TravelFootprintType.manualCheckin.rawValue
+            let visitType = TravelFootprintType.visit.rawValue
             do {
-                for batch in records.filter({ $0.footprintType != checkinType }).chunked(into: 100) {
+                for batch in records.filter({ $0.footprintType == visitType }).chunked(into: 100) {
+                    guard isFootprintUploadEnabled else { return errors }
+                    let _: LocationSyncResult = try await send(
+                        "footprints/visits/sync", "POST",
+                        VisitSyncPayload(tripUuid: tripUuid, visits: batch.map { VisitUpload(footprint: $0.footprint) }),
+                        account: account
+                    )
+                    footprints.markUploaded(batch)
+                }
+                for batch in records.filter({ $0.footprintType == TravelFootprintType.automaticGPS.rawValue })
+                    .chunked(into: 100) {
                     // 如果用户在上传过程中关闭了开关，剩下的不再上传。
                     guard isFootprintUploadEnabled else { return errors }
                     // 离打卡太近的点服务端会跳过，重传也不会保存，所以同样视为已处理。
@@ -328,7 +427,9 @@ final class CloudSyncStore: ObservableObject {
                 longitude: record.longitude,
                 note: record.note,
                 trackingSegmentUuid: record.trackingSegmentUuid,
-                checkedAt: record.occurredAt
+                checkedAt: record.occurredAt,
+                dataSource: record.dataSource,
+                importBatchUuid: record.importBatchUuid
             ),
             account: account
         )
@@ -376,8 +477,12 @@ final class CloudSyncStore: ObservableObject {
         }
     }
 
-    private func get<Value: Decodable>(_ path: String, account: Account) async throws -> Value {
-        let value: Value = try await client.request(path: path, tokenProvider: account.session, timeoutInterval: 10)
+    private func get<Value: Decodable>(
+        _ path: String, queryItems: [URLQueryItem] = [], account: Account
+    ) async throws -> Value {
+        let value: Value = try await client.request(
+            path: path, queryItems: queryItems, tokenProvider: account.session, timeoutInterval: 10
+        )
         try ensureCurrent(account)
         return value
     }
@@ -412,6 +517,15 @@ final class CloudSyncStore: ObservableObject {
     private static func message(for errors: [Error]) -> String? {
         errors.isEmpty ? nil : errors.map(\.localizedDescription).joined(separator: "\n")
     }
+}
+
+private struct TravelDataClearRequest: Encodable {
+    let kinds: Set<ImportKind>
+}
+
+private struct VisitSyncPayload: Encodable {
+    let tripUuid: String
+    let visits: [VisitUpload]
 }
 
 private struct LocationSyncPayload: Encodable {

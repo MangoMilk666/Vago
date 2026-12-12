@@ -76,6 +76,12 @@ enum FootprintRouteBuilder {
         return locationsByKey.values.sorted { $0.stableKey < $1.stableKey }
     }
 
+    /// 判断一段是否只有一个速度超过约 198 km/h 的自动点；它来自没有登记的飞行或高铁，单独显示没有意义。
+    static func isSingleFastPoint(_ segment: FootprintSegment) -> Bool {
+        segment.locations.count == 1 && segment.locations[0].kind == .automaticGPS
+            && (segment.locations[0].speedMps ?? 0) > maximumLikelyContinuousSpeedMetersPerSecond
+    }
+
     private static func makeSegment(_ locations: [FootprintDisplayPoint]) -> FootprintSegment {
         let firstID = locations.first?.stableKey ?? "empty"
         let lastID = locations.last?.stableKey ?? firstID

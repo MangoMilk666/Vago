@@ -197,6 +197,8 @@ private struct TripDetailView: View {
                     .foregroundStyle(.secondary)
             }
 
+            TransportSection(tripUuid: trip.uuid)
+
             Section("每日安排") {
                 if !dayError.isEmpty {
                     ContentUnavailableView("暂时无法读取日程", systemImage: "exclamationmark.triangle", description: Text(dayError))

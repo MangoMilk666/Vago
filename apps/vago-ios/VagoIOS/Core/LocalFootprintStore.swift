@@ -21,6 +21,11 @@ final class LocalFootprintRecord {
     var note: String?
     var occurredAt: Date
     var isPendingUpload: Bool
+    // 以下字段用于导入的足迹。在声明处写默认值，已有数据库可以自动升级。
+    var endedAt: Date? = nil
+    var address: String? = nil
+    var dataSource: String = "VAGO"
+    var importBatchUuid: String? = nil
 
     init(userUuid: String, footprint: TravelFootprint, isPendingUpload: Bool) {
         storageKey = Self.key(userUuid: userUuid, clientEventUuid: footprint.clientEventUuid)
@@ -38,6 +43,10 @@ final class LocalFootprintRecord {
         note = footprint.note
         occurredAt = footprint.occurredAt
         self.isPendingUpload = isPendingUpload
+        endedAt = footprint.endedAt
+        address = footprint.address
+        dataSource = footprint.source
+        importBatchUuid = footprint.importBatchUuid
     }
 
     static func key(userUuid: String, clientEventUuid: String) -> String {
@@ -57,13 +66,29 @@ final class LocalFootprintRecord {
             trackingSegmentUuid: trackingSegmentUuid,
             locationName: locationName,
             note: note,
-            occurredAt: occurredAt
+            occurredAt: occurredAt,
+            endedAt: endedAt,
+            address: address,
+            dataSource: dataSource,
+            importBatchUuid: importBatchUuid
         )
     }
 
     /// 判断本机的地点名称和备注是否与服务端一致；空备注和没有备注视为相同。
     fileprivate func hasSameText(as footprint: TravelFootprint) -> Bool {
         locationName == footprint.locationName && (note ?? "") == (footprint.note ?? "")
+    }
+
+    /// 全量替换时用文件内容改写编号相同的记录；服务端副本已经清除，按新记录等待上传。
+    func replaceContent(with footprint: TravelFootprint) {
+        copyContent(from: footprint)
+        clientEventUuid = footprint.clientEventUuid
+        endedAt = footprint.endedAt
+        address = footprint.address
+        dataSource = footprint.source
+        importBatchUuid = footprint.importBatchUuid
+        serverUuid = nil
+        isPendingUpload = true
     }
 
     fileprivate func copyContent(from footprint: TravelFootprint) {
@@ -204,9 +229,13 @@ final class LocalFootprintStore: ObservableObject {
             if record.serverUuid != item.uuid {
                 record.serverUuid = item.uuid
             }
+            // 如果导入到访时用户还没离开，服务端后来有了离开时间，在本机补上。
+            if record.endedAt == nil, let endedAt = item.endedAt {
+                record.endedAt = endedAt
+            }
             if record.isPendingUpload {
-                // 如果文字不同，说明本机修改还没上传，继续等待上传。
-                guard record.hasSameText(as: item) else { continue }
+                // 如果文字不同，或服务端还缺少离开时间，说明本机修改还没上传，继续等待上传。
+                guard record.hasSameText(as: item), record.endedAt == nil || item.endedAt != nil else { continue }
                 record.isPendingUpload = false
             } else if !record.hasSameText(as: item) {
                 record.locationName = item.locationName
@@ -228,6 +257,46 @@ final class LocalFootprintStore: ObservableObject {
             record.isPendingUpload = false
         }
         save(context)
+    }
+
+    // MARK: - 导出和导入
+
+    /// 在后台读取指定行程的全部足迹，供导出使用。
+    func exportFootprints(userUuid: String, tripUuids: Set<String>) async throws -> [TravelFootprint] {
+        try await importWorker().footprints(userUuid: userUuid, tripUuids: tripUuids)
+    }
+
+    /// 在后台读取当前账号已有的足迹，供导入时查找重复记录。
+    func importSnapshot(userUuid: String) async throws -> [ExistingFootprint] {
+        try await importWorker().existingFootprints(userUuid: userUuid)
+    }
+
+    /// 在后台一次写入全部导入内容，任何一步失败都不会留下部分数据。
+    func applyImport(_ changes: FootprintImportChanges, userUuid: String) async throws {
+        try await importWorker().apply(changes, userUuid: userUuid)
+        revision += 1
+        localEdits.send()
+    }
+
+    /// 判断某次导入的足迹是否可能已有服务端副本。
+    func hasUploadedFootprints(userUuid: String, batchUuid: String) -> Bool {
+        let user = userUuid
+        let batch: String? = batchUuid
+        return fetch(#Predicate {
+            $0.userUuid == user && $0.importBatchUuid == batch && (!$0.isPendingUpload || $0.serverUuid != nil)
+        }).isEmpty == false
+    }
+
+    /// 撤销导入时删除该批次新增的足迹。
+    func deleteImportBatch(_ batchUuid: String, userUuid: String) async throws {
+        try await importWorker().delete(batchUuid: batchUuid, userUuid: userUuid)
+        revision += 1
+    }
+
+    private func importWorker() async throws -> FootprintImportWorker {
+        guard let container else { throw FootprintStorageError.unavailable }
+        // ModelActor 使用创建它的线程，所以要离开主线程创建，否则写入时界面会停住。
+        return await Task.detached { FootprintImportWorker(modelContainer: container) }.value
     }
 
     // MARK: - 内部方法

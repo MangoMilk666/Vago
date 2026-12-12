@@ -255,10 +255,10 @@ final class APIClient {
         return decoder
     }()
 
-    func request<Value: Decodable>(path: String, tokenProvider: SessionStore? = nil, timeoutInterval: TimeInterval? = nil) async throws -> Value {
+    func request<Value: Decodable>(path: String, queryItems: [URLQueryItem] = [], tokenProvider: SessionStore? = nil, timeoutInterval: TimeInterval? = nil) async throws -> Value {
         // Value 是泛型占位符；调用处声明 [Trip]、UserProfile 等类型即可推断 JSON data 的目标类型。
         let token = try await tokenProvider?.validAccessToken()
-        return try await perform(path: path, method: "GET", body: nil, accessToken: token, tokenProvider: tokenProvider, timeoutInterval: timeoutInterval)
+        return try await perform(path: path, queryItems: queryItems, method: "GET", body: nil, accessToken: token, tokenProvider: tokenProvider, timeoutInterval: timeoutInterval)
     }
 
     func request<Value: Decodable, Body: Encodable>(path: String, method: String, body: Body, timeoutInterval: TimeInterval? = nil) async throws -> Value {
@@ -320,6 +320,7 @@ final class APIClient {
 
     private func perform<Value: Decodable>(
         path: String,
+        queryItems: [URLQueryItem] = [],
         method: String,
         body: Data?,
         accessToken: String?,
@@ -329,7 +330,9 @@ final class APIClient {
         retried: Bool = false
     ) async throws -> Value {
         // URLRequest 类似 axios 的单次请求配置；body 已在上层编码为 JSON Data。
-        var request = URLRequest(url: APIConfiguration.baseURL.appending(path: path))
+        var url = APIConfiguration.baseURL.appending(path: path)
+        if !queryItems.isEmpty { url.append(queryItems: queryItems) }
+        var request = URLRequest(url: url)
         if let timeoutInterval { request.timeoutInterval = timeoutInterval }
         request.httpMethod = method
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -346,7 +349,7 @@ final class APIClient {
         // 分支条件：access token 首次失效时刷新一次并重放原请求，防止循环刷新。
         if httpResponse.statusCode == 401, let tokenProvider, !retried {
             let refreshedToken = try await tokenProvider.refreshAccessToken(timeoutInterval: timeoutInterval)
-            return try await perform(path: path, method: method, body: body, accessToken: refreshedToken, tokenProvider: tokenProvider, timeoutInterval: timeoutInterval, retried: true)
+            return try await perform(path: path, queryItems: queryItems, method: method, body: body, accessToken: refreshedToken, tokenProvider: tokenProvider, timeoutInterval: timeoutInterval, retried: true)
         }
         
         // ~=: httpResponse.statusCode 是否匹配 200..<300 这个范围

@@ -76,6 +76,7 @@ struct TrackingView: View {
             // 地图延伸至屏幕边缘并位于 TabBar 下方，保持 Apple Maps 式的连续地图画布。
             TravelMapCanvas(
                 locations: footprintRepository.displayPoints,
+                transportLegs: tripContext.transportLegs(tripUuid: trip.uuid),
                 currentLocation: tracking.currentLocation,
                 locateRequestID: locateRequestID,
                 areFootprintSamplesVisible: areFootprintSamplesVisible,

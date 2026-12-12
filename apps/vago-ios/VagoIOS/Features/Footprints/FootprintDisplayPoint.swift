@@ -1,3 +1,4 @@
+import CoreLocation
 import Foundation
 
 /// 地图上显示的一个足迹点。
@@ -5,6 +6,8 @@ struct FootprintDisplayPoint: Identifiable {
     enum FootprintKind {
         case automaticGPS
         case manualCheckin
+        // 从其他 App 导入的到访，只显示标记，不参与画线。
+        case visit
     }
 
     // 手机生成的足迹编号，上传前后保持不变。
@@ -21,8 +24,15 @@ struct FootprintDisplayPoint: Identifiable {
     let kind: FootprintKind
     let locationName: String?
     let note: String?
+    // 只有到访有离开时间和地址。
+    var endedAt: Date? = nil
+    var address: String? = nil
 
     var id: String { stableKey }
+
+    var coordinate: CLLocationCoordinate2D {
+        CLLocationCoordinate2D(latitude: latitude, longitude: longitude)
+    }
 }
 
 extension FootprintDisplayPoint {
@@ -36,10 +46,20 @@ extension FootprintDisplayPoint {
             speedMps: record.speedMps,
             trackingSegmentUuid: record.trackingSegmentUuid,
             recordedAt: record.occurredAt,
-            kind: record.footprintType == TravelFootprintType.manualCheckin.rawValue ? .manualCheckin : .automaticGPS,
+            kind: Self.kind(of: record.footprint.footprintType),
             locationName: record.locationName,
-            note: record.note
+            note: record.note,
+            endedAt: record.endedAt,
+            address: record.address
         )
+    }
+
+    private static func kind(of type: TravelFootprintType) -> FootprintKind {
+        switch type {
+        case .automaticGPS: .automaticGPS
+        case .manualCheckin: .manualCheckin
+        case .visit: .visit
+        }
     }
 }
 

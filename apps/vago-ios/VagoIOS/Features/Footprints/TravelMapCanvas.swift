@@ -7,6 +7,7 @@ struct TravelMapCanvas: View {
     @Environment(\.appTheme) private var theme
     // 统一足迹流同时包含自动轨迹与手动打卡；当前定位不必已经保存成足迹。
     let locations: [FootprintDisplayPoint]
+    let transportLegs: [TransportLeg]
     let currentLocation: CurrentLocationFix?
     let locateRequestID: Int
     // 采样点只是轨迹的辅助视觉层，可按用户偏好隐藏，但不改变路线与打卡标注。
@@ -21,6 +22,10 @@ struct TravelMapCanvas: View {
     // 平滑后的路线只随足迹变化；画线内容还会随缩放级别和着色方式变化。
     @State private var tracks: [FootprintTrack] = []
     @State private var drawing = FootprintTrackDrawing()
+    @State private var transportRoutes: [TransportRoute] = []
+    @State private var transportStops: [TransportStop] = []
+    @State private var visitMarkers: [FootprintVisitMarker] = []
+    @State private var selectedVisitMarker: FootprintVisitMarker?
     @State private var selectedStayID: String?
     // 以 2 的幂表示每个屏幕点对应多少米；同一级内的小幅缩放不必重新抽稀。
     @State private var zoomLevel = 2
@@ -42,8 +47,10 @@ struct TravelMapCanvas: View {
             GeometryReader { geometry in
             // Map 的闭包是 MapContentBuilder，内部声明的 Marker、Annotation、Polyline 会成为地图叠加物。
             Map(position: $cameraPosition) {
+                transportContent
                 routeContent
                 stayContent
+                visitContent
                 // 原始采样点使用未平滑的坐标，便于和路线对照；它的显示筛选不改变路线。
                 ForEach(routeSegments) { segment in
                     if areFootprintSamplesVisible {
@@ -101,6 +108,7 @@ struct TravelMapCanvas: View {
                 updateZoomLevel(mapWidth: geometry.size.width)
                 refreshVisibleSampleKeys(using: proxy, mapSize: geometry.size)
             }
+            .sheet(item: $selectedVisitMarker) { FootprintVisitSheet(marker: $0) }
             .onChange(of: coloring) { _, _ in redrawRoutes() }
             .onAppear {
                 rebuildRoutes()
@@ -153,14 +161,37 @@ struct TravelMapCanvas: View {
             hasher.combine(location.trackingSegmentUuid)
             hasher.combine(location.accuracyM)
             hasher.combine(location.speedMps)
+            hasher.combine(location.endedAt)
+        }
+        for leg in transportLegs {
+            hasher.combine(leg.uuid)
+            hasher.combine(leg.mode)
+            hasher.combine(leg.departurePlace)
+            hasher.combine(leg.departureLatitude)
+            hasher.combine(leg.departureLongitude)
+            hasher.combine(leg.departureAt)
+            hasher.combine(leg.arrivalPlace)
+            hasher.combine(leg.arrivalLatitude)
+            hasher.combine(leg.arrivalLongitude)
+            hasher.combine(leg.arrivalAt)
         }
         return hasher.finalize()
     }
 
     private func rebuildRoutes() {
         // 将纯计算结果缓存为 State，Map camera 的细小变化不会重复处理整段轨迹。
-        routeSegments = FootprintRouteBuilder.segments(from: locations)
-        tracks = routeSegments.map(FootprintTrackBuilder.track(from:))
+        let visits = locations.filter { $0.kind == .visit }
+        let transport = TransportRouteBuilder.build(locations: locations, legs: transportLegs)
+        transportRoutes = transport.routes
+        transportStops = TransportRouteBuilder.stops(for: transportLegs)
+        visitMarkers = FootprintVisitMarker.markers(for: visits)
+        routeSegments = FootprintRouteBuilder.segments(from: transport.routeLocations)
+            .filter { !FootprintRouteBuilder.isSingleFastPoint($0) }
+        tracks = routeSegments.map { segment in
+            var track = FootprintTrackBuilder.track(from: segment)
+            track.stays.removeAll { stay in visits.contains { FootprintVisitMarker.isSameStay(stay, $0) } }
+            return track
+        }
         redrawRoutes()
     }
 
@@ -270,6 +301,50 @@ struct TravelMapCanvas: View {
         }
     }
 
+    @MapContentBuilder
+    private var transportContent: some MapContent {
+        ForEach(transportRoutes) { route in
+            // 飞行按地球表面最短路线画成弧线。
+            ForEach(route.inferredLines) { line in
+                MapPolyline(coordinates: line.coordinates, contourStyle: route.mode == .flight ? .geodesic : .straight)
+                    .stroke(
+                        emphasizedRouteColor.opacity(0.55),
+                        style: StrokeStyle(lineWidth: 2, lineCap: .round, dash: [8, 6])
+                    )
+            }
+            ForEach(route.measuredLines) { line in
+                MapPolyline(coordinates: line.coordinates)
+                    .stroke(emphasizedRouteColor.opacity(0.7), style: StrokeStyle(lineWidth: 2.5, lineJoin: .round))
+            }
+        }
+        ForEach(transportStops) { stop in
+            Annotation(stop.name, coordinate: stop.coordinate) {
+                Image(systemName: stop.mode.symbol)
+                    .font(.caption)
+                    .foregroundStyle(.white)
+                    .padding(5)
+                    .background(emphasizedRouteColor, in: Circle())
+                    .accessibilityLabel("\(stop.mode.title)：\(stop.name)")
+            }
+        }
+    }
+
+    @MapContentBuilder
+    private var visitContent: some MapContent {
+        ForEach(visitMarkers) { marker in
+            Annotation(marker.name, coordinate: marker.coordinate) {
+                Button { selectedVisitMarker = marker } label: {
+                    Image(systemName: "building.2.crop.circle.fill")
+                        .font(.title3)
+                        .foregroundStyle(.white, emphasizedRouteColor)
+                        .shadow(radius: 1)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("查看到访：\(marker.name)")
+            }
+        }
+    }
+
     private func refreshVisibleSampleKeys(using proxy: MapProxy, mapSize: CGSize) {
         guard areFootprintSamplesVisible else {
             visibleSampleKeys = []
@@ -277,7 +352,7 @@ struct TravelMapCanvas: View {
         }
         visibleSampleKeys = FootprintPointSelector.visibleAutomaticKeys(
             in: routeSegments,
-            manualCheckins: locations.filter { $0.kind == .manualCheckin },
+            manualCheckins: locations.filter { $0.kind != .automaticGPS },
             visibleWidthMeters: visibleWidthMeters,
             project: { proxy.convert($0, to: .local) },
             visibleRect: CGRect(origin: .zero, size: mapSize).insetBy(dx: -20, dy: -20)
@@ -326,7 +401,8 @@ struct TravelMapCanvas: View {
     private var viewportLocations: [FootprintDisplayPoint] {
         FootprintRouteBuilder.viewportLocations(
             from: routeSegments,
-            manualCheckins: locations.filter { $0.kind == .manualCheckin }
+            // 取景包含打卡和到访，不包含飞行和火车，否则国际航班会把城市地图缩得过小。
+            manualCheckins: locations.filter { $0.kind != .automaticGPS }
         )
     }
 }
