@@ -9,18 +9,15 @@ enum GlobeModels {
     // 光晕图片中，球体边缘到中心的距离占图片一半宽度的比例。
     private static let glowEdge = 1 / 1.3
 
-    static func ocean() -> ModelEntity {
-        ModelEntity(
-            mesh: sphereMesh(stepDegrees: 2),
-            materials: [surface(UIColor(red: 0.035, green: 0.04, blue: 0.055, alpha: 1))]
-        )
-    }
+    // 光晕图片只记录透明度，切换配色时重复使用。
+    private static let glowTexture = makeGlowTexture()
+
+    // 海洋、陆地、光晕和亮点创建时没有颜色，由地球视图按当前配色设置材质。
+    static func ocean() -> ModelEntity { ModelEntity(mesh: sphereMesh(stepDegrees: 2)) }
 
     static func land() -> ModelEntity {
         do {
-            let land = try ModelEntity.loadModel(named: "land")
-            land.model!.materials = [surface(UIColor(red: 0.25, green: 0.26, blue: 0.29, alpha: 1))]
-            return land
+            return try ModelEntity.loadModel(named: "land")
         } catch {
             fatalError("陆地模型无法读取：\(error)")
         }
@@ -28,15 +25,39 @@ enum GlobeModels {
 
     /// 球体边缘外的光晕，是一张放在球心、朝向相机的图片。
     static func glow() -> ModelEntity {
-        var material = UnlitMaterial(color: UIColor(red: 0.72, green: 0.74, blue: 0.95, alpha: 1))
-        material.blending = .transparent(opacity: .init(scale: 1, texture: .init(glowTexture())))
         let size = Float(2 / glowEdge)
-        return ModelEntity(mesh: .generatePlane(width: size, height: size), materials: [material])
+        return ModelEntity(mesh: .generatePlane(width: size, height: size))
     }
 
-    static func routes(_ mesh: GlobeTubeMesh, color: UIColor, opacity: Float) -> ModelEntity {
+    /// 海洋和陆地的材质。brightness 大于 0 时表面自身也发光，背光处不会太暗。
+    static func surfaceMaterial(_ color: UIColor, brightness: Float) -> PhysicallyBasedMaterial {
+        var material = PhysicallyBasedMaterial()
+        material.baseColor = .init(tint: color)
+        material.roughness = .init(floatLiteral: 1)
+        material.metallic = .init(floatLiteral: 0)
+        // 不发光时也要明确设为黑色和 0：更换材质时 RealityKit 会保留上一次的发光颜色，
+        // 从日间切换到夜间后地球会一直偏亮。
+        material.emissiveColor = .init(color: brightness > 0 ? color : .black)
+        material.emissiveIntensity = brightness
+        return material
+    }
+
+    static func glowMaterial(_ color: UIColor) -> UnlitMaterial {
         var material = UnlitMaterial(color: color)
-        if opacity < 1 { material.blending = .transparent(opacity: .init(floatLiteral: opacity)) }
+        material.blending = .transparent(opacity: .init(scale: 1, texture: .init(glowTexture)))
+        return material
+    }
+
+    /// opacity 小于 1 的航线需要减淡：有 fadedBase 时与它混合成不透明的颜色，否则使用半透明。
+    static func routes(_ mesh: GlobeTubeMesh, color: UIColor, opacity: Float, fadedBase: UIColor?) -> ModelEntity {
+        var material = UnlitMaterial(color: color)
+        if opacity < 1 {
+            if let fadedBase {
+                material = UnlitMaterial(color: mix(color, into: fadedBase, amount: CGFloat(opacity)))
+            } else {
+                material.blending = .transparent(opacity: .init(floatLiteral: opacity))
+            }
+        }
         return ModelEntity(
             mesh: makeMesh(positions: mesh.positions, normals: mesh.normals, triangles: mesh.triangles),
             materials: [material]
@@ -60,12 +81,16 @@ enum GlobeModels {
     }
 
     /// 沿选中航线移动的亮点，尺寸单位为 pt。
-    static func movingDot() -> ModelEntity {
-        ModelEntity(mesh: .generateSphere(radius: 3.5), materials: [UnlitMaterial(color: .white)])
-    }
+    static func movingDot() -> ModelEntity { ModelEntity(mesh: .generateSphere(radius: 3.5)) }
 
-    private static func surface(_ color: UIColor) -> SimpleMaterial {
-        SimpleMaterial(color: color, roughness: 1, isMetallic: false)
+    private static func mix(_ color: UIColor, into base: UIColor, amount: CGFloat) -> UIColor {
+        var (r1, g1, b1) = (CGFloat.zero, CGFloat.zero, CGFloat.zero)
+        var (r2, g2, b2) = (CGFloat.zero, CGFloat.zero, CGFloat.zero)
+        color.getRed(&r1, green: &g1, blue: &b1, alpha: nil)
+        base.getRed(&r2, green: &g2, blue: &b2, alpha: nil)
+        return UIColor(
+            red: r2 + (r1 - r2) * amount, green: g2 + (g1 - g2) * amount, blue: b2 + (b1 - b2) * amount, alpha: 1
+        )
     }
 
     private static func sphereMesh(stepDegrees: Int) -> MeshResource {
@@ -104,7 +129,7 @@ enum GlobeModels {
         }
     }
 
-    private static func glowTexture() -> TextureResource {
+    private static func makeGlowTexture() -> TextureResource {
         let size = 512
         let space = CGColorSpaceCreateDeviceGray()
         let context = CGContext(

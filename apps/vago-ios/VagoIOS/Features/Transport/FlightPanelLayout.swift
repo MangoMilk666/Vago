@@ -44,7 +44,7 @@ struct FlightPanelLayout<Globe: View, Controls: View, Header: View, Content: Vie
 
     private func handle(in size: CGSize) -> some View {
         VStack(spacing: 8) {
-            Capsule().fill(.white.opacity(0.35)).frame(width: 36, height: 5)
+            Capsule().fill(Color.primary.opacity(0.35)).frame(width: 36, height: 5)
             header
         }
         .padding(.horizontal)
@@ -90,6 +90,7 @@ private struct AnimatedPanel<Globe: View, Controls: View, Panel: View>: View, An
     let globe: (CGSize, Bool) -> Globe
     let controls: Controls
     let panel: Panel
+    @Environment(\.colorScheme) private var colorScheme
 
     nonisolated var animatableData: CGFloat {
         get { panelHeight }
@@ -99,6 +100,7 @@ private struct AnimatedPanel<Globe: View, Controls: View, Panel: View>: View, An
     var body: some View {
         let visibleHeight = max(size.height - panelHeight, 0)
         let isHidden = visibleHeight < 1
+        let panelShape = UnevenRoundedRectangle(topLeadingRadius: 22, topTrailingRadius: 22)
         ZStack(alignment: .bottom) {
             // 画布始终与整个区域一样大，只移动位置，避免拖动时反复调整画布尺寸。
             globe(CGSize(width: size.width, height: max(visibleHeight, 120)), isHidden)
@@ -113,8 +115,15 @@ private struct AnimatedPanel<Globe: View, Controls: View, Panel: View>: View, An
                 .accessibilityHidden(visibleHeight <= 170)
             panel
                 .frame(width: size.width, height: panelHeight, alignment: .top)
-                .background(Color(white: 0.09))
-                .clipShape(UnevenRoundedRectangle(topLeadingRadius: 22, topTrailingRadius: 22))
+                .clipShape(panelShape)
+                .background {
+                    if colorScheme == .dark {
+                        panelShape.fill(Color(white: 0.09))
+                    } else {
+                        // 白色面板与浅色页面接近，用阴影分出上边缘。
+                        panelShape.fill(.white).shadow(color: .black.opacity(0.14), radius: 8)
+                    }
+                }
         }
         .frame(width: size.width, height: size.height, alignment: .bottom)
     }

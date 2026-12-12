@@ -9,7 +9,10 @@ final class GlobeSceneView: UIView {
     var onTap: (GlobeHit?) -> Void = { _ in }
 
     var content = GlobeContent() {
-        didSet { if content != oldValue { contentChanged() } }
+        didSet {
+            if content.palette != oldValue.palette { applyPalette() }
+            if content != oldValue { contentChanged() }
+        }
     }
     var visibleSize = CGSize.zero {
         didSet { if visibleSize != oldValue { viewportChanged() } }
@@ -28,6 +31,8 @@ final class GlobeSceneView: UIView {
     private let arView = ARView(frame: .zero, cameraMode: .nonAR, automaticallyConfigureSession: false)
     private let cameraEntity = PerspectiveCamera()
     private let light = DirectionalLight()
+    private let ocean = GlobeModels.ocean()
+    private let land = GlobeModels.land()
     private let glow = GlobeModels.glow()
     private let routeRoot = Entity()
     private let airportRoot = Entity()
@@ -53,7 +58,6 @@ final class GlobeSceneView: UIView {
         arView.environment.background = .color(.clear)
         arView.backgroundColor = .clear
         arView.isOpaque = false
-        arView.environment.lighting.intensityExponent = -1.5
         arView.renderOptions = [
             .disableMotionBlur, .disableDepthOfField, .disableHDR, .disableCameraGrain,
             .disableAREnvironmentLighting, .disableGroundingShadows, .disablePersonOcclusion, .disableFaceMesh,
@@ -63,15 +67,35 @@ final class GlobeSceneView: UIView {
         addSubview(labelLayer)
 
         let anchor = AnchorEntity(world: .zero)
-        light.light.intensity = 2_200
         movingDot.isEnabled = false
-        for entity in [
-            GlobeModels.ocean(), GlobeModels.land(), glow, light, cameraEntity, routeRoot, airportRoot, movingDot,
-        ] {
+        for entity in [ocean, land, glow, light, cameraEntity, routeRoot, airportRoot, movingDot] {
             anchor.addChild(entity)
         }
         arView.scene.addAnchor(anchor)
+        applyPalette()
         addGestures()
+    }
+
+    /// 日间和夜间模式切换时只更换颜色和光照，不重新生成网格。
+    private func applyPalette() {
+        let palette = content.palette
+        ocean.model!.materials = [
+            GlobeModels.surfaceMaterial(palette.ocean, brightness: palette.surfaceBrightness),
+        ]
+        land.model!.materials = [
+            GlobeModels.surfaceMaterial(palette.land, brightness: palette.surfaceBrightness),
+        ]
+        glow.isEnabled = palette.glow != nil
+        if let color = palette.glow { glow.model!.materials = [GlobeModels.glowMaterial(color)] }
+        movingDot.model!.materials = [UnlitMaterial(color: palette.movingDot)]
+        light.light.intensity = palette.lightIntensity
+        arView.environment.lighting.intensityExponent = palette.ambientExponent
+        for label in labels.values { applyPalette(to: label) }
+    }
+
+    private func applyPalette(to label: UILabel) {
+        label.textColor = content.palette.label
+        label.shadowColor = content.palette.labelShadow
     }
 
     @available(*, unavailable)
@@ -190,7 +214,9 @@ final class GlobeSceneView: UIView {
             )
         }
         for (opacity, mesh) in meshes {
-            routeRoot.addChild(GlobeModels.routes(mesh, color: UIColor(content.accent), opacity: opacity))
+            routeRoot.addChild(GlobeModels.routes(
+                mesh, color: UIColor(content.accent), opacity: opacity, fadedBase: content.palette.fadedRouteBase
+            ))
         }
         updateMovingDot()
     }
@@ -214,8 +240,7 @@ final class GlobeSceneView: UIView {
         label.font = UIFontMetrics(forTextStyle: .caption1)
             .scaledFont(for: .monospacedSystemFont(ofSize: 12, weight: .semibold), maximumPointSize: 24)
         label.adjustsFontForContentSizeCategory = true
-        label.textColor = .white
-        label.shadowColor = UIColor.black.withAlphaComponent(0.8)
+        applyPalette(to: label)
         label.shadowOffset = CGSize(width: 0, height: 1)
         labelLayer.addSubview(label)
         return label

@@ -8,6 +8,7 @@ struct FlightTicketCard: View {
     let onEdit: () -> Void
     let onDelete: () -> Void
     @Environment(\.appTheme) private var theme
+    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dynamicTypeSize) private var typeSize
 
     // 票面固定为浅色，文字固定为深色，不随深浅模式变化。
@@ -39,8 +40,13 @@ struct FlightTicketCard: View {
             .background(paper)
             .clipShape(RoundedRectangle(cornerRadius: 14))
             .overlay {
-                RoundedRectangle(cornerRadius: 14)
-                    .strokeBorder(theme.routeColor(step: 1, of: 2, for: .dark), lineWidth: isSelected ? 3 : 0)
+                let shape = RoundedRectangle(cornerRadius: 14)
+                if isSelected {
+                    shape.strokeBorder(theme.routeColor(step: 1, of: 2, for: colorScheme), lineWidth: 3)
+                } else if colorScheme == .light {
+                    // 日间面板是白色，用细边框分开浅色票面。
+                    shape.strokeBorder(.black.opacity(0.12), lineWidth: 1)
+                }
             }
         }
         .buttonStyle(.plain)

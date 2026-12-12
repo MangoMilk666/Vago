@@ -279,7 +279,65 @@ final class TransportTests: XCTestCase {
         }
     }
 
+    /// 测试：日间和夜间来回切换后，球面颜色与一直使用该配色时相同，没有另一种配色的残留。
+    func testPaletteSwitchLeavesNoResidue() async throws {
+        let night = try await surfaceColors(applying: [.night])
+        let day = try await surfaceColors(applying: [.day])
+        XCTAssertGreaterThan(zip(night, day).map { abs($0 - $1) }.max()!, 50)
+        for (palettes, expected) in [([GlobePalette.day, .night], night), ([.day, .night, .day], day)] {
+            let actual = try await surfaceColors(applying: palettes)
+            for (a, b) in zip(actual, expected) { XCTAssertEqual(a, b, accuracy: 3) }
+        }
+    }
+
     // MARK: - 辅助
+
+    /// 依次使用各个配色，返回最后画面中海洋和陆地各一处的红绿蓝数值，范围是 0 到 255。
+    private func surfaceColors(applying palettes: [GlobePalette]) async throws -> [Int] {
+        let view = GlobeSceneView()
+        view.frame = CGRect(x: 0, y: 0, width: 390, height: 600)
+        view.visibleSize = CGSize(width: 390, height: 300)
+        let window = UIWindow(windowScene: try XCTUnwrap(
+            UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+        ))
+        window.addSubview(view)
+        window.isHidden = false
+        defer { window.isHidden = true }
+        view.perform(GlobeCommand(id: 1, action: .longitude(20), isAnimated: false))
+        view.layoutIfNeeded()
+        let arView = try XCTUnwrap(view.subviews.compactMap { $0 as? ARView }.first)
+        var image: UIImage?
+        for palette in palettes {
+            view.content.palette = palette
+            // 每次切换后都等画面绘制出来，再进行下一次切换。
+            try await Task.sleep(for: .seconds(1))
+            image = await withCheckedContinuation { next in
+                arView.snapshot(saveToHDR: false) { next.resume(returning: $0) }
+            }
+        }
+        let cgImage = try XCTUnwrap(image?.cgImage)
+        // 南大西洋和非洲中部。
+        return try [(-15.0, -5.0), (5.0, 22.0)].flatMap { latitude, longitude in
+            let direction = GlobePosition.direction(latitude: latitude, longitude: longitude)
+            let point = try XCTUnwrap(view.camera.project(direction * 1.001, in: viewport))
+            return try color(of: cgImage, x: point.x / 390, y: point.y / 600)
+        }
+    }
+
+    private func color(of image: CGImage, x: Double, y: Double) throws -> [Int] {
+        var pixel = [UInt8](repeating: 0, count: 4)
+        let context = try XCTUnwrap(CGContext(
+            data: &pixel, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
+            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ))
+        // 移动图片，让要读取的位置落在唯一的像素上。CGContext 的 y 轴向上。
+        let size = CGSize(width: image.width, height: image.height)
+        context.draw(image, in: CGRect(
+            x: -(x * size.width).rounded(.down), y: -((1 - y) * size.height).rounded(.down),
+            width: size.width, height: size.height
+        ))
+        return pixel.prefix(3).map(Int.init)
+    }
 
     private func makeArc(_ from: String, _ to: String) throws -> GlobeArc {
         func direction(_ code: String) throws -> SIMD3<Double> {

@@ -47,6 +47,7 @@ struct GlobeContent: Equatable {
     // 选中航班的弧线，亮点沿它从出发地移动到目的地。
     var animatedArc: GlobeArc?
     var accent = Color.white
+    var palette = GlobePalette.night
 }
 
 enum GlobeHit: Equatable {

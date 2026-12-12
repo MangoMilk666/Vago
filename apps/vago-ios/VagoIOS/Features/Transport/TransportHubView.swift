@@ -33,8 +33,6 @@ struct TransportHubView: View {
             .tabItem { Label("火车", systemImage: "tram.fill") }
             .tag(Tab.trains)
         }
-        // 深色背景让地球边缘的光晕和航线更清楚。
-        .preferredColorScheme(.dark)
     }
 }
 
@@ -52,12 +50,13 @@ private struct UnavailableTransportPage: View {
     let symbol: String
     let message: String
     @Environment(\.appTheme) private var theme
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         NavigationStack {
             ContentUnavailableView("尚未开放", systemImage: symbol, description: Text(message))
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(theme.background(for: .dark))
+                .background(theme.background(for: colorScheme))
                 .navigationTitle(title)
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar { ToolbarItem(placement: .cancellationAction) { TransportCloseButton() } }

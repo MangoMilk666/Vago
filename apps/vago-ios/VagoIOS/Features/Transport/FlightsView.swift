@@ -22,6 +22,7 @@ struct FlightsView: View {
     let isActive: Bool
     @EnvironmentObject private var tripContext: TripContextStore
     @Environment(\.appTheme) private var theme
+    @Environment(\.colorScheme) private var colorScheme
     @State private var year: Int?
     @State private var selection: Selection?
     // 每次加 1，机票列表就滚动到选中的航班。
@@ -53,7 +54,7 @@ struct FlightsView: View {
                     content: { panelContent(summary) }
                 )
             }
-            .background(theme.background(for: .dark).ignoresSafeArea())
+            .background(theme.background(for: colorScheme).ignoresSafeArea())
             .navigationTitle("我的飞行")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -101,10 +102,12 @@ struct FlightsView: View {
     // MARK: - 地球
 
     private func globeContent(_ summary: FlightSummary) -> GlobeContent {
+        let palette = GlobePalette.palette(for: colorScheme)
         var content = GlobeContent(
             routes: summary.routes, airports: summary.airports,
-            // 主题中较亮的一端，在深色背景上更清楚。
-            accent: theme.routeColor(step: 1, of: 2, for: .dark)
+            // 日间固定用近黑色；夜间取主题中较亮的一端，在深色地球上更清楚。
+            accent: palette.route ?? theme.routeColor(step: 1, of: 2, for: colorScheme),
+            palette: palette
         )
         switch selection {
         case let .flight(uuid):
@@ -193,10 +196,10 @@ struct FlightsView: View {
     private func yearButton(_ title: String, value: Int?) -> some View {
         Button(title) { year = value }
             .font(.subheadline.weight(.medium))
-            .foregroundStyle(.white)
+            .foregroundStyle(Color.primary)
             .padding(.horizontal, 14)
             .padding(.vertical, 7)
-            .background(.white.opacity(year == value ? 0.24 : 0.06), in: Capsule())
+            .background(Color.primary.opacity(year == value ? 0.24 : 0.06), in: Capsule())
             .buttonStyle(.plain)
             .accessibilityAddTraits(year == value ? .isSelected : [])
     }
@@ -247,7 +250,7 @@ struct FlightsView: View {
         ForEach(groups.keys.sorted(by: >), id: \.self) { year in
             HStack {
                 Text(String(year)).font(.subheadline.monospacedDigit()).foregroundStyle(.secondary)
-                Rectangle().fill(.white.opacity(0.12)).frame(height: 1)
+                Rectangle().fill(Color.primary.opacity(0.12)).frame(height: 1)
             }
             .accessibilityElement(children: .combine)
             .accessibilityAddTraits(.isHeader)
@@ -299,6 +302,7 @@ enum FlightText {
 private struct FlightStatisticsCard: View {
     let statistics: FlightStatistics
     @Environment(\.appTheme) private var theme
+    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
@@ -328,7 +332,9 @@ private struct FlightStatisticsCard: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(
             LinearGradient(
-                colors: [theme.accent, theme.accent.opacity(0.65)], startPoint: .top, endPoint: .bottom
+                // 日间面板是白色，底部过于透明时白字看不清。
+                colors: [theme.accent, theme.accent.opacity(colorScheme == .dark ? 0.65 : 0.88)],
+                startPoint: .top, endPoint: .bottom
             ),
             in: RoundedRectangle(cornerRadius: 20)
         )
