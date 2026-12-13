@@ -21,6 +21,7 @@
 | [API 索引](API/README.md) | 当前规范 | FastAPI 当前路由入口及各领域契约；字段细节以 schema / OpenAPI 为准 |
 | [数据库使用说明](database/README.md) | 当前规范 | 区分全新数据库 DDL 与已有数据库的 Alembic 迁移；勿在有数据的库运行清表脚本 |
 | [iOS 足迹模块](modules/footprint/ios/README.md) | 当前规范与待验收项 | 地图设计、足迹渲染与后续验收入口 |
+| [删除手动打卡](modules/footprint/ios/checkin-deletion.md) | 目标设计，尚未实现 | iOS 删除打卡的操作步骤、本机与云端的处理和删除接口 |
 | [足迹测试数据工具](modules/footprint/test-data-tool.md) | 已实现 CLI，含目标设计 | 本地测试场景和清理方式；地图编辑器仍是提案 |
 
 ## 历史与提案

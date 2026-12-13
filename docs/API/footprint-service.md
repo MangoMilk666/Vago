@@ -25,6 +25,8 @@
 
 打卡创建请求含 `tripUuid`、`locationName`、`latitude`、`longitude`，可选 `note`、`checkedAt`、`trackingSegmentUuid` 与 `clientEventUuid`。新客户端应提供稳定的 `clientEventUuid` 以防重试重复创建。自动 GPS 与手动打卡均可绑定当前用户拥有的任意状态 Trip；iOS 前台只允许用户选定一个 Trip 作为实时记录目标。更新入口不能修改坐标、时间、类型或段标识。统一足迹响应包括 `uuid`、`clientEventUuid`、`tripUuid`、`footprintType`、坐标、可选的精度/速度/段标识/文本，`occurredAt`、到访的 `endedAt` 和 `address`，以及记录来源 `dataSource` 与导入批次 `importBatchUuid`。
 
+**尚未实现：** `DELETE /checkins/client-events/{clientEventUuid}` 将用于删除自己的一条手动打卡，重复请求不报错，设计见[删除手动打卡](../modules/footprint/ios/checkin-deletion.md)。
+
 ## 导入的足迹
 
 | 方法 | 路径 | 用途 |
