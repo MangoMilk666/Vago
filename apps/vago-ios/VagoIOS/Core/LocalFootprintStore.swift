@@ -108,6 +108,23 @@ final class LocalFootprintRecord {
     }
 }
 
+/// 用户已删除、还没有通知服务端的打卡。只保存编号，名称、备注和坐标已随打卡一起删除。
+@Model
+final class LocalCheckinDeletion {
+    @Attribute(.unique) var storageKey: String
+    var userUuid: String
+    // 原样保存打卡编号，请求服务端删除时使用。
+    var clientEventUuid: String
+    var deletedAt: Date
+
+    init(userUuid: String, clientEventUuid: String, deletedAt: Date) {
+        storageKey = LocalFootprintRecord.key(userUuid: userUuid, clientEventUuid: clientEventUuid)
+        self.userUuid = userUuid
+        self.clientEventUuid = clientEventUuid
+        self.deletedAt = deletedAt
+    }
+}
+
 /// 某个账号的足迹发生了哪些变化，地图据此决定要更新多少内容。
 struct FootprintChange {
     enum Kind {
@@ -116,6 +133,8 @@ struct FootprintChange {
         // 某份行程的足迹有其他变化；tripUuid 为空表示可能涉及全部行程。
         // times 是位置或时间有变化的足迹所在的时间，只修改文字时是空数组；为 nil 表示不知道有哪些。
         case modified(tripUuid: String?, times: [ClosedRange<Date>]?)
+        // 用户删除了这次打卡。
+        case removed(TravelFootprint)
     }
 
     let userUuid: String
@@ -134,6 +153,10 @@ final class LocalFootprintStore: ObservableObject {
     let changes = PassthroughSubject<FootprintChange, Never>()
     // 本机新增或修改足迹后发出通知，上传服务据此安排上传。
     let localEdits = PassthroughSubject<Void, Never>()
+    // 用户删除打卡后发出通知，同步服务据此请求服务端删除。
+    let checkinDeletions = PassthroughSubject<Void, Never>()
+    // App 启动后删除过的打卡。服务端删除成功后仍保留在内存中，避免更早开始的下载把它们写回来。
+    private var deletedCheckinKeys: Set<String> = []
     private let container: ModelContainer?
 
     init(inMemory: Bool = false, storeURL: URL? = nil) {
@@ -141,7 +164,7 @@ final class LocalFootprintStore: ObservableObject {
             let configuration = storeURL.map { ModelConfiguration(url: $0) }
                 ?? ModelConfiguration(isStoredInMemoryOnly: inMemory)
             container = try ModelContainer(
-                for: LocalFootprintRecord.self,
+                for: LocalFootprintRecord.self, LocalCheckinDeletion.self,
                 configurations: configuration
             )
         } catch {
@@ -243,6 +266,61 @@ final class LocalFootprintStore: ObservableObject {
         localEdits.send()
     }
 
+    /// 删除一次手动打卡，并在同一次保存中记下它的编号，等待服务端删除。保存失败时两项都撤回。
+    func deleteCheckin(key: String, userUuid: String, now: Date = Date()) throws {
+        guard let context = container?.mainContext else { throw FootprintStorageError.unavailable }
+        let storageKey = LocalFootprintRecord.key(userUuid: userUuid, clientEventUuid: key)
+        let kind = TravelFootprintType.manualCheckin.rawValue
+        // 如果打卡已经不存在，例如刚被全量替换，没有需要删除的内容。
+        guard let record = try context.fetch(FetchDescriptor<LocalFootprintRecord>(
+            predicate: #Predicate { $0.storageKey == storageKey && $0.footprintType == kind }
+        )).first else { return }
+        let footprint = record.footprint
+        context.delete(record)
+        context.insert(LocalCheckinDeletion(
+            userUuid: userUuid, clientEventUuid: footprint.clientEventUuid, deletedAt: now
+        ))
+        do {
+            try context.save()
+        } catch {
+            context.rollback()
+            throw error
+        }
+        deletedCheckinKeys.insert(storageKey)
+        revision += 1
+        changes.send(FootprintChange(userUuid: userUuid, kind: .removed(footprint)))
+        checkinDeletions.send()
+    }
+
+    /// 等待服务端删除的打卡编号，按删除时间排列。
+    func pendingCheckinDeletions(userUuid: String) throws -> [String] {
+        guard let context = container?.mainContext else { throw FootprintStorageError.unavailable }
+        let user = userUuid
+        return try context.fetch(FetchDescriptor<LocalCheckinDeletion>(
+            predicate: #Predicate { $0.userUuid == user }, sortBy: [SortDescriptor(\.deletedAt)]
+        )).map(\.clientEventUuid)
+    }
+
+    /// 服务端删除成功后，不再需要保留这条打卡的编号。
+    func confirmCheckinDeletion(clientEventUuid: String, userUuid: String) throws {
+        guard let context = container?.mainContext else { throw FootprintStorageError.unavailable }
+        let key = LocalFootprintRecord.key(userUuid: userUuid, clientEventUuid: clientEventUuid)
+        for deletion in try context.fetch(FetchDescriptor<LocalCheckinDeletion>(
+            predicate: #Predicate { $0.storageKey == key }
+        )) {
+            context.delete(deletion)
+        }
+        try context.save()
+    }
+
+    /// 读取一次等待上传的打卡；如果它已被删除或已经上传，返回空。
+    func pendingCheckin(clientEventUuid: String, userUuid: String) -> LocalFootprintRecord? {
+        guard let record = record(userUuid: userUuid, clientEventUuid: clientEventUuid), record.isPendingUpload else {
+            return nil
+        }
+        return record
+    }
+
     /// 把旧版本存在 UserDefaults 里的待传 GPS 点移入本机数据库，保存成功后才清除原数据。
     func importLegacySamples(userUuid: String, defaults: UserDefaults = .standard) {
         let key = "vago.location.pending.\(userUuid)"
@@ -261,6 +339,16 @@ final class LocalFootprintStore: ObservableObject {
     func mergeRemote(_ items: [TravelFootprint], userUuid: String, tripUuid: String) {
         // 如果服务端没有这份行程的足迹，不必读出本机的全部记录。
         guard !items.isEmpty, let context = container?.mainContext else { return }
+        // 用户删除过的打卡不再写回；如果读不出删除记录，先不合并，避免它们重新出现。
+        var deletedKeys = deletedCheckinKeys
+        do {
+            deletedKeys.formUnion(try pendingCheckinDeletions(userUuid: userUuid).map {
+                LocalFootprintRecord.key(userUuid: userUuid, clientEventUuid: $0)
+            })
+        } catch {
+            persistenceError = "本地足迹读取失败：\(error.localizedDescription)"
+            return
+        }
         // 一次读出整份行程再比对，避免每条足迹都查一次数据库。
         let records = Dictionary(
             uniqueKeysWithValues: footprints(userUuid: userUuid, tripUuid: tripUuid).map { ($0.storageKey, $0) }
@@ -268,6 +356,7 @@ final class LocalFootprintStore: ObservableObject {
         var times: [ClosedRange<Date>] = []
         for item in items where item.tripUuid == tripUuid {
             let key = LocalFootprintRecord.key(userUuid: userUuid, clientEventUuid: item.clientEventUuid)
+            guard !deletedKeys.contains(key) else { continue }
             guard let record = records[key] else {
                 times.append(item.occurredAt...max(item.occurredAt, item.endedAt ?? item.occurredAt))
                 context.insert(LocalFootprintRecord(userUuid: userUuid, footprint: item, isPendingUpload: false))
@@ -326,6 +415,14 @@ final class LocalFootprintStore: ObservableObject {
     /// 在后台一次写入全部导入内容，任何一步失败都不会留下部分数据。
     func applyImport(_ changes: FootprintImportChanges, userUuid: String) async throws {
         try await importWorker().apply(changes, userUuid: userUuid)
+        // 重新导入的打卡已恢复，之后要能正常与服务端合并。
+        if changes.replacedKinds.contains(.checkins) {
+            deletedCheckinKeys = deletedCheckinKeys.filter { !$0.hasPrefix("\(userUuid)|") }
+        } else {
+            deletedCheckinKeys.subtract(changes.additions.map {
+                LocalFootprintRecord.key(userUuid: userUuid, clientEventUuid: $0.clientEventUuid)
+            })
+        }
         revision += 1
         self.changes.send(FootprintChange(userUuid: userUuid, kind: .modified(tripUuid: nil, times: nil)))
         localEdits.send()

@@ -183,6 +183,61 @@ def test_delete_import_batch_only_removes_own_batch(client_for):
     assert [item["clientEventUuid"] for item in remaining] == ["gps-old"]
 
 
+def _checkin(**fields: object) -> dict:
+    """一次手动打卡。"""
+    return {
+        "tripUuid": TRIP, "clientEventUuid": "checkin-1", "locationName": "植物园",
+        "latitude": 1.33, "longitude": 103.83, **fields,
+    }
+
+
+def test_delete_checkin_only_removes_own_checkin(client_for):
+    """测试：只删除自己的这一条手动打卡，不删除他人的记录、GPS 点和到访；重复删除返回 0。"""
+    client, other = client_for(USER), client_for(OTHER_USER)
+    _create_trip(client)
+    _create_trip(other, uuid="d" * 32)
+    sample = {"clientUuid": "gps-1", "latitude": 1.31, "longitude": 103.81, "recordedAt": "2026-09-28T01:00:00Z"}
+    client.post(f"{FOOTPRINTS}/location-samples/sync", json={"tripUuid": TRIP, "samples": [sample]})
+    _sync_visits(client, _visit())
+    client.post(f"{FOOTPRINTS}/checkins/footprint", json=_checkin())
+    client.post(f"{FOOTPRINTS}/checkins/footprint", json=_checkin(clientEventUuid="checkin-2", latitude=1.34))
+    # 两个用户的编号可以相同，不能删错。
+    other.post(f"{FOOTPRINTS}/checkins/footprint", json=_checkin(tripUuid="d" * 32))
+
+    url = f"{FOOTPRINTS}/checkins/client-events"
+    assert other.delete(f"{url}/checkin-2").json()["data"] == 0
+    for key in ("gps-1", "visit-1", "not-exist"):
+        assert client.delete(f"{url}/{key}").json()["data"] == 0
+    assert client.delete(f"{url}/checkin-1").json()["data"] == 1
+    repeated = client.delete(f"{url}/checkin-1")
+    assert (repeated.status_code, repeated.json()["data"]) == (200, 0)
+
+    remaining = client.get(f"{FOOTPRINTS}/trips/{TRIP}/footprints?includeVisits=true").json()["data"]
+    assert {item["clientEventUuid"] for item in remaining} == {"gps-1", "visit-1", "checkin-2"}
+    assert len(other.get(f"{FOOTPRINTS}/trips/{'d' * 32}/checkins").json()["data"]) == 1
+
+
+def test_delete_checkin_allows_new_checkin_nearby(client_for):
+    """测试：行程已结束时也能删除打卡，删除后可以在 30 米内重新打卡。"""
+    client = client_for(USER)
+    _create_trip(client)
+    client.post(f"{TRAVEL}/trips/{TRIP}/finish")
+    url = f"{FOOTPRINTS}/checkins/footprint"
+    client.post(url, json=_checkin())
+    assert client.post(url, json=_checkin(clientEventUuid="checkin-2")).status_code == 409
+    assert client.delete(f"{FOOTPRINTS}/checkins/client-events/checkin-1").json()["data"] == 1
+    assert client.post(url, json=_checkin(clientEventUuid="checkin-2")).status_code == 200
+
+
+def test_delete_checkin_after_trip_is_deleted(client_for):
+    """测试：行程已在网页端删除时，仍能删除其中的打卡。"""
+    client = client_for(USER)
+    _create_trip(client)
+    client.post(f"{FOOTPRINTS}/checkins/footprint", json=_checkin())
+    client.delete(f"{TRAVEL}/trips/{TRIP}")
+    assert client.delete(f"{FOOTPRINTS}/checkins/client-events/checkin-1").json()["data"] == 1
+
+
 def test_transport_leg_save_update_and_restore(client_for):
     """测试：交通行程可重复提交、整条更新、删除，删除后重新提交会恢复。"""
     client = client_for(USER)

@@ -529,6 +529,28 @@ final class FootprintStatisticsTests: XCTestCase {
         XCTAssertEqual(store.report?.days.count, 2)
     }
 
+    /// 测试：删除打卡后不等 30 分钟，立即重算当天，结果与全部重算一致。
+    func testDeletedCheckinUpdatesImmediately() async throws {
+        let footprints = LocalFootprintStore(inMemory: true)
+        let deleted = footprint(.manualCheckin, at: time("2026-12-02", hour: 9), east: 30_000)
+        footprints.saveLocal(
+            [footprint(.manualCheckin, at: time("2026-12-01", hour: 9)), deleted], userUuid: user
+        )
+        var now = time("2026-12-03", hour: 12)
+        let store = makeStore(footprints, now: { now })
+        store.show(userUuid: user, legs: [])
+        await store.waitUntilUpdated()
+        XCTAssertEqual(store.report?.days.count, 2)
+
+        now = now.addingTimeInterval(60)
+        try footprints.deleteCheckin(key: deleted.clientEventUuid, userUuid: user)
+        await store.waitUntilUpdated()
+        XCTAssertEqual(store.updatedAt, now)
+        let all = try await footprints.statistics(userUuid: user, legs: [], timeZone: .current, days: nil)
+        XCTAssertEqual(store.report?.days, all.days)
+        XCTAssertEqual(store.report?.days.count, 1)
+    }
+
     /// 测试：云端合并下来的新足迹立即计入，只补上服务端编号时不重新计算。
     func testRemoteMerge() async throws {
         let footprints = LocalFootprintStore(inMemory: true)

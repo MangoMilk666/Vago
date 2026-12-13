@@ -23,6 +23,8 @@ final class FootprintRepository: ObservableObject {
     private var target: Target?
     private var timeZone = TimeZone.current
     private var hasManualSelection = false
+    // 删除打卡后留在当前日期，即使这一天已经没有足迹；有新足迹或到了第二天再恢复默认选择。
+    private var isStayingAfterRemoval = false
     private var isVisible = false
     private var overview: FootprintOverview?
     private var allMap: FootprintAllMap?
@@ -43,7 +45,12 @@ final class FootprintRepository: ObservableObject {
         NotificationCenter.default.publisher(for: .NSCalendarDayChanged)
             .merge(with: NotificationCenter.default.publisher(for: .NSSystemTimeZoneDidChange))
             .receive(on: DispatchQueue.main)
-            .sink { [weak self] _ in MainActor.assumeIsolated { self?.refresh() } }
+            .sink { [weak self] _ in
+                MainActor.assumeIsolated {
+                    self?.isStayingAfterRemoval = false
+                    self?.refresh()
+                }
+            }
             .store(in: &subscriptions)
     }
 
@@ -86,6 +93,7 @@ final class FootprintRepository: ObservableObject {
             // 如果只有飞行或火车变化，保留用户选择的日期。
             if target?.userUuid != userUuid || target?.tripUuid != tripUuid {
                 hasManualSelection = false
+                isStayingAfterRemoval = false
                 content = nil
                 days = []
             }
@@ -131,10 +139,16 @@ final class FootprintRepository: ObservableObject {
         case .added(let footprints):
             let added = footprints.filter { $0.tripUuid == target.tripUuid }
             if !added.isEmpty { add(added) }
+        case .removed(let footprint):
+            guard footprint.tripUuid == target.tripUuid else { return }
+            isStayingAfterRemoval = true
+            discardLoadedData()
+            refresh()
         }
     }
 
     private func add(_ footprints: [TravelFootprint]) {
+        isStayingAfterRemoval = false
         // 如果概况还没读取完，读取结果可能不包含新足迹，重新开始读取。
         guard var overview else {
             refresh()
@@ -184,7 +198,7 @@ final class FootprintRepository: ObservableObject {
             }
             guard let overview else { return }
             if days != overview.days { days = overview.days }
-            if !hasManualSelection {
+            if !hasManualSelection, !isStayingAfterRemoval {
                 setSelection(.day(Self.defaultDay(today: today, days: overview.days)))
             }
             switch selection {

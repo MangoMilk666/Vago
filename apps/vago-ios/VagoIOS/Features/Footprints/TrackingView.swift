@@ -156,10 +156,12 @@ struct TrackingView: View {
         .sheet(item: $selectedCheckin) { checkin in
             CheckinDetailSheet(
                 checkin: checkin,
-                errorMessage: checkinDetailError
-            ) { locationName, note in
-                updateCheckin(checkin, locationName: locationName, note: note)
-            }
+                errorMessage: checkinDetailError,
+                save: { locationName, note in
+                    updateCheckin(checkin, locationName: locationName, note: note)
+                },
+                delete: { deleteCheckin(checkin) }
+            )
             .presentationDetents([.height(470), .large])
             .presentationDragIndicator(.visible)
         }
@@ -285,6 +287,22 @@ struct TrackingView: View {
         showTransientMessage("打卡已更新")
     }
 
+    /// 立即删除本机的打卡，不等待网络；云端副本由同步服务删除。
+    private func deleteCheckin(_ checkin: FootprintDisplayPoint) {
+        guard let userUuid = session.profile?.uuid else {
+            checkinDetailError = "登录资料暂不可用，请稍后重试。"
+            return
+        }
+        do {
+            try footprintStore.deleteCheckin(key: checkin.stableKey, userUuid: userUuid)
+        } catch {
+            checkinDetailError = "打卡没有删除：\(error.localizedDescription)"
+            return
+        }
+        selectedCheckin = nil
+        showTransientMessage("打卡已删除")
+    }
+
     /// 与服务端的长度限制一致，避免保存到本机后无法上传。
     private func textLimitError(locationName: String, note: String) -> String? {
         if locationName.unicodeScalars.count > 256 { return "地点名称不能超过 256 个字。" }
@@ -304,7 +322,7 @@ struct TrackingView: View {
     }
 }
 
-/// 手动打卡详情：用户可补充文本，但不会修改已经发生的坐标、时间与路线事实。
+/// 手动打卡详情：用户可补充文本或删除整条打卡，但不会修改已经发生的坐标、时间与路线事实。
 private struct CheckinDetailSheet: View {
     private enum InputField {
         case locationName
@@ -314,11 +332,13 @@ private struct CheckinDetailSheet: View {
     let checkin: FootprintDisplayPoint
     let errorMessage: String
     let save: (String, String) -> Void
+    let delete: () -> Void
 
     @State private var isEditing = false
     @State private var locationName = ""
     @State private var note = ""
     @State private var isPhotoPreviewPresented = false
+    @State private var isDeleteAlertPresented = false
     @FocusState private var focusedField: InputField?
 
     private var trimmedLocationName: String {
@@ -408,6 +428,17 @@ private struct CheckinDetailSheet: View {
                     .controlSize(.large)
                     .frame(maxWidth: .infinity)
                     .disabled(trimmedLocationName.isEmpty)
+                } else {
+                    // 编辑时不显示删除按钮，避免误触。
+                    Button(role: .destructive) {
+                        isDeleteAlertPresented = true
+                    } label: {
+                        Label("删除打卡", systemImage: "trash")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.large)
+                    .tint(.red)
                 }
             }
             .padding(24)
@@ -415,6 +446,12 @@ private struct CheckinDetailSheet: View {
         .contentShape(Rectangle())
         .onTapGesture { focusedField = nil }
         .onAppear(perform: resetEditableText)
+        .alert("删除这次打卡？", isPresented: $isDeleteAlertPresented) {
+            Button("取消", role: .cancel) {}
+            Button("删除", role: .destructive, action: delete)
+        } message: {
+            Text("这次打卡的名称、备注和位置将被删除，不能恢复。如果云端有副本，联网后也会删除。")
+        }
         .toolbar {
             ToolbarItemGroup(placement: .keyboard) {
                 Spacer()

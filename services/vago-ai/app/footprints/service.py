@@ -706,3 +706,16 @@ def update_checkin_footprint(
     db.commit()
     db.refresh(checkin)
     return _to_footprint_response(checkin)
+
+
+def delete_checkin(db: Session, user_uuid: str, client_event_uuid: str) -> int:
+    """按手机生成的编号删除当前用户的一条手动打卡，返回删除数量；没有找到时返回 0，手机可以安全重试。"""
+    result = db.execute(
+        delete(TravelFootprint).where(
+            TravelFootprint.user_uuid == user_uuid,
+            TravelFootprint.client_event_uuid == client_event_uuid,
+            TravelFootprint.footprint_type == MANUAL_CHECKIN,
+        )
+    )
+    db.commit()
+    return result.rowcount

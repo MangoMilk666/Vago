@@ -178,6 +178,46 @@ final class FootprintDayViewTests: XCTestCase {
         XCTAssertEqual(try dayMap(repository).checkins.map(\.locationName), ["新名称"])
     }
 
+    /// 测试：删除当天唯一的足迹后停留在当天并去掉日历标记；有新足迹后恢复默认选择。
+    func testDeletedCheckinKeepsCurrentDay() async throws {
+        let store = LocalFootprintStore(inMemory: true)
+        let checkin = footprint(.manualCheckin, at: time("2020-01-02", hour: 9), name: "要删除")
+        store.saveLocal([footprint(.manualCheckin, at: time("2020-01-01", hour: 9), name: "前一天"), checkin], userUuid: user)
+        let repository = await load(store)
+        XCTAssertEqual(repository.selection, .day(day("2020-01-02")))
+
+        try store.deleteCheckin(key: checkin.clientEventUuid, userUuid: user)
+        await repository.waitUntilLoaded()
+        XCTAssertEqual(repository.selection, .day(day("2020-01-02")))
+        XCTAssertEqual(repository.days, [day("2020-01-01")])
+        XCTAssertTrue(try dayMap(repository).isEmpty)
+        XCTAssertEqual(repository.emptyDescription, "这一天没有可以显示的足迹")
+
+        store.saveLocal([point(at: Date(), east: 0)], userUuid: user)
+        await repository.waitUntilLoaded()
+        XCTAssertEqual(repository.selection, .day(repository.today))
+    }
+
+    /// 测试：删除路线中间的打卡后，前后的 GPS 点按原有规则直接相连。
+    func testDeletedCheckinLeavesRoute() async throws {
+        let store = LocalFootprintStore(inMemory: true)
+        let start = time("2020-01-01", hour: 9)
+        let checkin = TravelFootprint.local(
+            tripUuid: trip, kind: .manualCheckin, latitude: 1.3003, longitude: 103.8003,
+            trackingSegmentUuid: "segment", locationName: "路口", occurredAt: start.addingTimeInterval(30)
+        )
+        store.saveLocal(
+            [point(at: start, east: 0), checkin, point(at: start.addingTimeInterval(60), east: 60)], userUuid: user
+        )
+        let repository = await load(store)
+        XCTAssertEqual(try dayMap(repository).segments.map(\.locations.count), [3])
+
+        try store.deleteCheckin(key: checkin.clientEventUuid, userUuid: user)
+        await repository.waitUntilLoaded()
+        XCTAssertEqual(try dayMap(repository).segments.map(\.locations.count), [2])
+        XCTAssertTrue(try dayMap(repository).checkins.isEmpty)
+    }
+
     // MARK: - 位置圆点
 
     /// 测试：缩小地图后相近的点合并成一个并累计数量；合并后加入的新点也会计入。

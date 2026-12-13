@@ -35,7 +35,7 @@ struct FootprintStatisticsChanges: Codable, Equatable {
     var days: Set<Date> = []
     // 如果无法知道哪些日期有变化，需要全部重新计算。
     var affectsAllDays = false
-    // 如果不是新记录的足迹，而是导入、撤销导入或云端合并，不等满 30 分钟。
+    // 如果不是新记录的足迹，而是导入、撤销导入、云端合并或删除打卡，不等满 30 分钟。
     var isUrgent = false
 
     init() {}
@@ -55,6 +55,9 @@ struct FootprintStatisticsChanges: Codable, Equatable {
             isUrgent = !days.isEmpty
         case .modified(_, nil):
             affectsAllDays = true
+            isUrgent = true
+        case .removed(let footprint):
+            days = [CalendarDay.day(containing: footprint.occurredAt, in: timeZone)]
             isUrgent = true
         }
     }

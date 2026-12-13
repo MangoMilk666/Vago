@@ -225,6 +225,55 @@ final class DataTransferTests: XCTestCase {
         XCTAssertEqual(try device.trips.importRecords(userUuid: user).map(\.batchUuid), ["second"])
     }
 
+    /// 测试：重新导入旧文件会恢复已删除的打卡并清除删除记录，之后能正常与服务端合并；不相关的删除记录保留。
+    func testImportRestoresDeletedCheckin() async throws {
+        let device = Device(userUuid: user)
+        try fill(device)
+        let files = try await device.exportFiles()
+        let trip = try XCTUnwrap(device.trips.trips(userUuid: user).first?.uuid)
+        let other = footprint("c2", .manualCheckin, at: 1_790_572_600, trip: trip)
+        device.footprints.saveLocal([other], userUuid: user)
+        let deleted = try XCTUnwrap(
+            device.footprints.manualCheckins(userUuid: user, tripUuid: trip).first { $0.clientEventUuid != other.clientEventUuid }
+        ).footprint
+        try device.footprints.deleteCheckin(key: deleted.clientEventUuid, userUuid: user)
+        try device.footprints.deleteCheckin(key: other.clientEventUuid, userUuid: user)
+
+        let plan = try await device.plan(files, ImportOptions(), batch: batch)
+        XCTAssertEqual(plan.counts, ImportCounts(checkins: 1))
+        _ = try await device.write(plan, batch: batch)
+
+        let restored = device.footprints.manualCheckins(userUuid: user, tripUuid: trip)
+        XCTAssertEqual(restored.map(\.clientEventUuid), [deleted.clientEventUuid])
+        XCTAssertTrue(restored.allSatisfy(\.isPendingUpload))
+        XCTAssertEqual(try device.footprints.pendingCheckinDeletions(userUuid: user), [other.clientEventUuid])
+        device.footprints.mergeRemote([deleted], userUuid: user, tripUuid: trip)
+        XCTAssertEqual(device.footprints.pendingCheckin(clientEventUuid: deleted.clientEventUuid, userUuid: user), nil)
+        XCTAssertEqual(device.footprints.manualCheckins(userUuid: user, tripUuid: trip).count, 1)
+    }
+
+    /// 测试：全量替换包含打卡时清除全部删除记录，只替换其他类别时保留。
+    func testReplaceClearsCheckinDeletions() async throws {
+        let device = Device(userUuid: user)
+        try fill(device)
+        let files = try await device.exportFiles()
+        let trip = try XCTUnwrap(device.trips.trips(userUuid: user).first?.uuid)
+        let extra = footprint("c2", .manualCheckin, at: 1_790_572_600, trip: trip)
+        device.footprints.saveLocal([extra], userUuid: user)
+        try device.footprints.deleteCheckin(key: extra.clientEventUuid, userUuid: user)
+        var options = ImportOptions()
+        options.mode = .replace
+
+        let train = csv("rl.csv", "departureTimestamp,departureStation,arrivalStation,arrivalTimestamp\n"
+            + "2026-09-27T08:00:00+08:00,上海虹桥,杭州东,2026-09-27T09:00:00+08:00\n")
+        _ = try await device.write(device.plan([train], options, batch: batch), batch: batch)
+        XCTAssertEqual(try device.footprints.pendingCheckinDeletions(userUuid: user), [extra.clientEventUuid])
+
+        _ = try await device.write(device.plan(files, options, batch: "second"), batch: "second")
+        XCTAssertTrue(try device.footprints.pendingCheckinDeletions(userUuid: user).isEmpty)
+        XCTAssertEqual(device.footprints.manualCheckins(userUuid: user, tripUuid: trip).count, 1)
+    }
+
     /// 测试：只导入火车文件时，全量替换只删除旧的火车记录；切换方式会清空已选的行程。
     func testReplaceOnlyKindsInFile() async throws {
         let device = Device(userUuid: user)

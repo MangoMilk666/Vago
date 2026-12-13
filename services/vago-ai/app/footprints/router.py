@@ -114,3 +114,13 @@ def update_checkin_footprint(
 ) -> ApiResponse[TravelFootprintResponse]:
     """更新手动打卡的可编辑文本，不改写已记录的足迹事实。"""
     return success(service.update_checkin_footprint(db, user_uuid, footprint_uuid, payload), "打卡已更新")
+
+
+@router.delete("/checkins/client-events/{client_event_uuid}", response_model=ApiResponse[int])
+def delete_checkin(
+    client_event_uuid: str,
+    db: Session = Depends(get_db),
+    user_uuid: str = Depends(get_current_user_uuid),
+) -> ApiResponse[int]:
+    """删除一条手动打卡，返回删除数量；重复请求返回 0。"""
+    return success(service.delete_checkin(db, user_uuid, client_event_uuid), "打卡已删除")

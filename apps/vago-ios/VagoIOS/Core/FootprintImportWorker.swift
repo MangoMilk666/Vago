@@ -73,6 +73,7 @@ actor FootprintImportWorker {
 
     func apply(_ changes: FootprintImportChanges, userUuid: String) throws {
         try replaceRecords(by: changes, userUuid: userUuid)
+        try removeDeletions(restoredBy: changes, userUuid: userUuid)
         // 如果预览之后又同步下载了相同的足迹，这里再查一次，避免把已上传的记录改回待上传。
         let existing = Set(try existingFootprints(userUuid: userUuid).map(\.key))
         for footprint in changes.additions
@@ -109,6 +110,20 @@ actor FootprintImportWorker {
             } else {
                 modelContext.delete(record)
             }
+        }
+    }
+
+    /// 重新导入已删除的打卡，表示用户要恢复它，不能再请求服务端删除。
+    private func removeDeletions(restoredBy changes: FootprintImportChanges, userUuid: String) throws {
+        let restored = Set(changes.additions.map {
+            LocalFootprintRecord.key(userUuid: userUuid, clientEventUuid: $0.clientEventUuid)
+        })
+        let user = userUuid
+        // 如果全量替换包含打卡，服务端的打卡已经全部清除，不需要再逐条删除。
+        for deletion in try modelContext.fetch(
+            FetchDescriptor<LocalCheckinDeletion>(predicate: #Predicate { $0.userUuid == user })
+        ) where changes.replacedKinds.contains(.checkins) || restored.contains(deletion.storageKey) {
+            modelContext.delete(deletion)
         }
     }
 

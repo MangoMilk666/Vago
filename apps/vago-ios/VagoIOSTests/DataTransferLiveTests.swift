@@ -172,6 +172,77 @@ final class DataTransferLiveTests: XCTestCase {
         for device in [first, second, third, fourth] { device.sync.deactivate() }
     }
 
+    /// 测试：关闭上传后仍能删除云端的打卡，删除后可在原处重新打卡；另一台手机保留原有内容，修改后不反复报错。
+    func testDeleteCheckinOnServer() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard let phone = environment["VAGO_LIVE_PHONE"], let code = environment["VAGO_LIVE_CODE"] else {
+            throw XCTSkip("没有设置测试账号")
+        }
+        let session = SessionStore()
+        try await session.login(phone: phone, code: code)
+        let first = try Device(session: session)
+        try await first.waitForNetwork()
+        first.sync.setFootprintUploadEnabled(true)
+        let trip = Trip(
+            uuid: StableIdentifier.hex(UUID()), title: "删除打卡测试", destination: nil,
+            startDate: CalendarDay.day(from: "2026-09-26")!, endDate: CalendarDay.day(from: "2026-09-28")!,
+            status: TripStatus.inProgress.rawValue
+        )
+        try first.context.save(trip)
+        func checkin(_ name: String) -> TravelFootprint {
+            .local(
+                tripUuid: trip.uuid, kind: .manualCheckin, latitude: 1.3, longitude: 103.8,
+                trackingSegmentUuid: nil, locationName: name, occurredAt: trip.startDate
+            )
+        }
+        let deleted = checkin("要删除")
+        first.footprints.saveLocal([deleted], userUuid: first.userUuid)
+        await first.syncAll()
+        XCTAssertEqual(first.footprints.pendingCount(userUuid: first.userUuid), 0)
+        let second = try Device(session: session)
+        try await second.waitForNetwork()
+        await second.syncAll()
+        var count = try await second.footprintCount(trip.uuid)
+        XCTAssertEqual(count, 1)
+
+        first.sync.setFootprintUploadEnabled(false)
+        try first.footprints.deleteCheckin(key: deleted.clientEventUuid, userUuid: first.userUuid)
+        await first.syncAll()
+        XCTAssertTrue(try first.footprints.pendingCheckinDeletions(userUuid: first.userUuid).isEmpty)
+        count = try await first.footprintCount(trip.uuid)
+        XCTAssertEqual(count, 0)
+
+        second.sync.setFootprintUploadEnabled(true)
+        second.footprints.updateCheckin(
+            key: deleted.clientEventUuid, userUuid: second.userUuid, locationName: "另一台手机改名", note: nil
+        )
+        await second.syncAll()
+        XCTAssertEqual(second.footprints.pendingCount(userUuid: second.userUuid), 0)
+        XCTAssertEqual(
+            second.footprints.manualCheckins(userUuid: second.userUuid, tripUuid: trip.uuid).map(\.locationName),
+            ["另一台手机改名"]
+        )
+
+        // 同一轮同步中先删除旧打卡，再上传原处的新打卡。
+        first.sync.setFootprintUploadEnabled(true)
+        let replaced = checkin("第二次打卡")
+        first.footprints.saveLocal([replaced], userUuid: first.userUuid)
+        await first.syncAll()
+        try first.footprints.deleteCheckin(key: replaced.clientEventUuid, userUuid: first.userUuid)
+        first.footprints.saveLocal([checkin("第三次打卡")], userUuid: first.userUuid)
+        await first.syncAll()
+        let third = try Device(session: session)
+        try await third.waitForNetwork()
+        await third.syncAll()
+        count = try await third.footprintCount(trip.uuid)
+        XCTAssertEqual(count, 1)
+        XCTAssertEqual(
+            third.footprints.manualCheckins(userUuid: third.userUuid, tripUuid: trip.uuid).map(\.locationName),
+            ["第三次打卡"]
+        )
+        for device in [first, second, third] { device.sync.deactivate() }
+    }
+
     /// 测试：全量替换后，云端和另一台手机都只剩文件内容，包括修改已结束的行程和删除后来新建的行程。
     func testReplaceAllOnServer() async throws {
         let environment = ProcessInfo.processInfo.environment

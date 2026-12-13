@@ -21,11 +21,12 @@
 | GET | `/trips/{tripUuid}/checkins` | 兼容旧客户端的仅打卡列表 |
 | POST | `/checkins/footprint` | 创建打卡并返回统一足迹点位 |
 | PATCH | `/checkins/footprint/{footprintUuid}` | 只修改用户输入的地点名和备注 |
+| DELETE | `/checkins/client-events/{clientEventUuid}` | 删除自己的一条手动打卡 |
 | POST | `/checkins` | 兼容旧客户端的打卡创建入口 |
 
 打卡创建请求含 `tripUuid`、`locationName`、`latitude`、`longitude`，可选 `note`、`checkedAt`、`trackingSegmentUuid` 与 `clientEventUuid`。新客户端应提供稳定的 `clientEventUuid` 以防重试重复创建。自动 GPS 与手动打卡均可绑定当前用户拥有的任意状态 Trip；iOS 前台只允许用户选定一个 Trip 作为实时记录目标。更新入口不能修改坐标、时间、类型或段标识。统一足迹响应包括 `uuid`、`clientEventUuid`、`tripUuid`、`footprintType`、坐标、可选的精度/速度/段标识/文本，`occurredAt`、到访的 `endedAt` 和 `address`，以及记录来源 `dataSource` 与导入批次 `importBatchUuid`。
 
-**尚未实现：** `DELETE /checkins/client-events/{clientEventUuid}` 将用于删除自己的一条手动打卡，重复请求不报错，设计见[删除手动打卡](../modules/footprint/ios/checkin-deletion.md)。
+删除打卡使用手机生成的 `clientEventUuid`，返回删除数量；没有找到、属于其他用户或不是手动打卡时返回 `0`，重复请求不报错。行程已结束或已删除时也可以调用，规则见[删除手动打卡](../modules/footprint/ios/checkin-deletion.md)。
 
 ## 导入的足迹
 

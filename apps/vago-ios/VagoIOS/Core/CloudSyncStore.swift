@@ -16,6 +16,7 @@ final class CloudSyncStore: ObservableObject {
     @Published private var serverStatus: MapConnectionStatus = .connecting
 
     private enum Work {
+        // footprintUpload 先请求删除用户已删除的打卡，再上传新的足迹；前者不受上传开关影响。
         case trips, footprintUpload, footprintDownload
     }
 
@@ -31,6 +32,7 @@ final class CloudSyncStore: ObservableObject {
     private let defaults = UserDefaults.standard
     private let networkMonitor = NWPathMonitor()
     private var localEditSubscription: AnyCancellable?
+    private var checkinDeletionSubscription: AnyCancellable?
 
     private var account: Account?
     // 同一时间只有一个同步任务；进行中又有新请求时，等当前一轮结束后继续处理。
@@ -47,6 +49,11 @@ final class CloudSyncStore: ObservableObject {
         self.footprints = footprints
         localEditSubscription = footprints.localEdits.sink { [weak self] in
             self?.scheduleFootprintUpload()
+        }
+        checkinDeletionSubscription = footprints.checkinDeletions.sink { [weak self] in
+            // 如果没有网络，恢复网络后的同步会处理，不需要现在请求。
+            guard let self, self.isNetworkAvailable else { return }
+            Task { await self.run([.footprintUpload]) }
         }
         networkMonitor.pathUpdateHandler = { [weak self] path in
             let isAvailable = path.status == .satisfied
@@ -215,10 +222,14 @@ final class CloudSyncStore: ObservableObject {
                 tripError = Self.message(for: tripErrors)
                 errors += tripErrors
             }
-            if work.contains(.footprintUpload), isFootprintUploadEnabled {
-                let uploadErrors = try await uploadFootprints(account)
-                footprintError = Self.message(for: uploadErrors)
-                errors += uploadErrors
+            if work.contains(.footprintUpload) {
+                // 先删除再上传，否则在原处重新打的卡会因为距离太近被服务端拒绝。
+                var footprintErrors = try await deleteCheckins(account)
+                if isFootprintUploadEnabled {
+                    footprintErrors += try await uploadFootprints(account)
+                }
+                footprintError = Self.message(for: footprintErrors)
+                errors += footprintErrors
             }
             if work.contains(.footprintDownload), let trip = account.tripContext.recordingTrip {
                 try await downloadFootprints(tripUuid: trip.uuid)
@@ -352,6 +363,23 @@ final class CloudSyncStore: ObservableObject {
 
     // MARK: - 足迹
 
+    /// 请求服务端删除用户已在本机删除的打卡。请求只包含打卡编号；服务端没有这条打卡时也视为完成。
+    private func deleteCheckins(_ account: Account) async throws -> [Error] {
+        var errors: [Error] = []
+        for clientEventUuid in try footprints.pendingCheckinDeletions(userUuid: account.userUuid) {
+            do {
+                let _: Int = try await send(
+                    "footprints/checkins/client-events/\(clientEventUuid)", "DELETE", [String: String](), account: account
+                )
+                try footprints.confirmCheckinDeletion(clientEventUuid: clientEventUuid, userUuid: account.userUuid)
+            } catch {
+                try Self.rethrowIfOffline(error)
+                errors.append(error)
+            }
+        }
+        return errors
+    }
+
     /// 上传还没有上传过的 GPS 点、打卡和导入的到访。上传后本机记录继续保留；还没有上传的行程，其足迹等行程上传后再传。
     private func uploadFootprints(_ account: Account) async throws -> [Error] {
         let userUuid = account.userUuid
@@ -359,9 +387,14 @@ final class CloudSyncStore: ObservableObject {
             .filter { $0.isOnServer && !$0.isRemovedOnServer }
             .map(\.uuid))
         let pending = footprints.pendingUploads(userUuid: userUuid).filter { uploadableTrips.contains($0.tripUuid) }
+        // 上传过程中用户可能删除打卡，所以先只记下编号，轮到它时再从数据库读取。
+        let checkinType = TravelFootprintType.manualCheckin.rawValue
+        let checkinKeys = Dictionary(grouping: pending.filter { $0.footprintType == checkinType }, by: \.tripUuid)
+            .mapValues { $0.map(\.clientEventUuid) }
+        let otherRecords = Dictionary(grouping: pending.filter { $0.footprintType != checkinType }, by: \.tripUuid)
         var errors: [Error] = []
-        for (tripUuid, records) in Dictionary(grouping: pending, by: \.tripUuid) {
-            let checkinType = TravelFootprintType.manualCheckin.rawValue
+        for tripUuid in Set(checkinKeys.keys).union(otherRecords.keys) {
+            let records = otherRecords[tripUuid] ?? []
             let visitType = TravelFootprintType.visit.rawValue
             do {
                 for batch in records.filter({ $0.footprintType == visitType }).chunked(into: 100) {
@@ -391,11 +424,18 @@ final class CloudSyncStore: ObservableObject {
                 try Self.rethrowIfOffline(error)
                 errors.append(error)
             }
-            for record in records where record.footprintType == checkinType {
+            for key in checkinKeys[tripUuid] ?? [] {
                 guard isFootprintUploadEnabled else { return errors }
+                guard let record = footprints.pendingCheckin(clientEventUuid: key, userUuid: userUuid) else { continue }
+                let isUpdate = record.serverUuid != nil
                 do {
                     let saved = try await uploadCheckin(record, account: account)
                     footprints.mergeRemote([saved], userUuid: userUuid, tripUuid: tripUuid)
+                } catch let APIError.server(_, statusCode) where statusCode == 404 && isUpdate {
+                    // 如果云端副本已被另一部手机删除，只保留本机内容，不再上传。
+                    if let record = footprints.pendingCheckin(clientEventUuid: key, userUuid: userUuid) {
+                        footprints.markUploaded([record])
+                    }
                 } catch {
                     try Self.rethrowIfOffline(error)
                     errors.append(error)
