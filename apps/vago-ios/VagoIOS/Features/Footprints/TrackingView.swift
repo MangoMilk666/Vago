@@ -39,8 +39,8 @@ struct TrackingView: View {
     @State private var pendingUploadCount = 0
     @Environment(\.scenePhase) private var scenePhase
 
-    // 页面上下浮层的高度，地图取景时避开。
-    private static let coveredInsets = UIEdgeInsets(top: 108, left: 0, bottom: 124, right: 0)
+    // 顶部控件和底部日期控件的高度，地图取景时避开；右侧按钮不计入，当前位置保持在屏幕左右居中。
+    private static let coveredInsets = UIEdgeInsets(top: 108, left: 0, bottom: 64, right: 0)
 
     private var recordingTransportLegs: [TransportLeg] {
         tripContext.recordingTrip.map { tripContext.transportLegs(tripUuid: $0.uuid) } ?? []

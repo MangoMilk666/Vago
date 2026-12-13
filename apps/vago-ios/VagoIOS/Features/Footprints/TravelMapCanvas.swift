@@ -156,58 +156,66 @@ struct TravelMapControls: View {
 
             Spacer()
 
-            VStack(spacing: 8) {
-                // 非空消息只承载短暂操作反馈，例如打卡成功。
-                if !message.isEmpty {
-                    Text(message).mapStatusPill(tint: .secondary)
-                }
-                // 定位失败独立于网络同步失败，用户能直接判断下一步应检查权限还是网络。
-                if let locationError {
-                    Text(locationError).mapStatusPill(tint: .red)
-                }
-                FootprintDayStatus(repository: footprintRepository)
-                FootprintDateBar(repository: footprintRepository, showsToday: true)
-                HStack(spacing: 10) {
-                    Button(action: onLocate) {
-                        Image(systemName: "location.circle")
-                    }
-                    .buttonStyle(.bordered)
-                    .accessibilityLabel("回到当前位置")
-
-                    switch recordingMode {
-                    case .continuous:
-                        // 持续记录由系统权限和开关控制，这里只留下打卡作为主按钮。
-                        checkinButton.buttonStyle(.borderedProminent)
-                    case .manual:
-                        if isTracking {
-                            Button(action: onStopRecording) {
-                                Label("停止记录", systemImage: "stop.fill")
-                            }
-                            .buttonStyle(.borderedProminent)
-                            .tint(.red)
-                        } else {
-                            // 先打开面板说明定位权限，再由用户确认开始。
-                            Button(action: onShowTrackingControls) {
-                                Label("开始记录", systemImage: "record.circle")
-                            }
-                            .buttonStyle(.borderedProminent)
+            VStack(spacing: 12) {
+                HStack(alignment: .bottom, spacing: 8) {
+                    VStack(spacing: 8) {
+                        // 非空消息只承载短暂操作反馈，例如打卡成功。
+                        if !message.isEmpty {
+                            Text(message).mapStatusPill(tint: .secondary)
                         }
-                        checkinButton.buttonStyle(.bordered)
+                        // 定位失败独立于网络同步失败，用户能直接判断下一步应检查权限还是网络。
+                        if let locationError {
+                            Text(locationError).mapStatusPill(tint: .red)
+                        }
+                        FootprintDayStatus(repository: footprintRepository)
                     }
+                    .frame(maxWidth: .infinity)
+                    actionButtons
                 }
-                .mapOverlaySurface()
+                FootprintDateBar(repository: footprintRepository, showsToday: true)
             }
         }
     }
 
-    private var checkinButton: some View {
-        Button(action: onCheckIn) {
-            if isPreparingCheckin {
-                ProgressView()
-            } else {
-                Label("打卡", systemImage: "mappin.and.ellipse")
+    /// 右侧竖向排列的操作按钮。
+    private var actionButtons: some View {
+        VStack(spacing: 4) {
+            Button(action: onLocate) { MapActionLabel(title: "定位", symbol: "location.circle") }
+                .accessibilityLabel("回到当前位置")
+
+            switch recordingMode {
+            case .continuous:
+                // 持续记录由系统权限和开关控制，这里只留下打卡作为主按钮。
+                checkinButton(isProminent: true)
+            case .manual:
+                if isTracking {
+                    Button(action: onStopRecording) {
+                        MapActionLabel(title: "停止", symbol: "stop.fill", isProminent: true)
+                    }
+                    .tint(.red)
+                    .accessibilityLabel("停止记录")
+                } else {
+                    // 先打开面板说明定位权限，再由用户确认开始。
+                    Button(action: onShowTrackingControls) {
+                        MapActionLabel(title: "开始", symbol: "record.circle", isProminent: true)
+                    }
+                    .accessibilityLabel("开始记录")
+                }
+                checkinButton(isProminent: false)
             }
         }
+        .buttonStyle(.plain)
+        .padding(4)
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14))
+    }
+
+    private func checkinButton(isProminent: Bool) -> some View {
+        Button(action: onCheckIn) {
+            MapActionLabel(
+                title: "打卡", symbol: "mappin.and.ellipse", isProminent: isProminent, isLoading: isPreparingCheckin
+            )
+        }
+        .accessibilityLabel("打卡")
         // 仅在正在获取本次位置时避免重复请求；旧坐标过期不再让入口自动禁用。
         .disabled(isPreparingCheckin)
     }
@@ -224,6 +232,32 @@ struct TravelMapControls: View {
         case .continuous: "location.fill"
         case .manual: isTracking ? "record.circle.fill" : "record.circle"
         }
+    }
+}
+
+/// 地图右侧按钮的外观：图标在上、文字在下，主按钮填充主题色。
+private struct MapActionLabel: View {
+    let title: String
+    let symbol: String
+    var isProminent = false
+    var isLoading = false
+
+    var body: some View {
+        VStack(spacing: 3) {
+            // 加载时保留图标的位置，按钮大小不变。
+            Image(systemName: symbol)
+                .font(.title3)
+                .opacity(isLoading ? 0 : 1)
+                .overlay {
+                    if isLoading { ProgressView().tint(isProminent ? .white : nil) }
+                }
+            Text(title).font(.caption2.weight(.medium)).lineLimit(1)
+        }
+        .foregroundStyle(isProminent ? AnyShapeStyle(.white) : AnyShapeStyle(.tint))
+        .padding(4)
+        .frame(minWidth: 48, minHeight: 50)
+        .background(isProminent ? AnyShapeStyle(.tint) : AnyShapeStyle(.clear), in: RoundedRectangle(cornerRadius: 10))
+        .contentShape(Rectangle())
     }
 }
 
