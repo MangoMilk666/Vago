@@ -1,21 +1,24 @@
 import SwiftUI
 
-enum FlightPanelPosition: CaseIterable {
+enum GlobePanelPosition: CaseIterable {
     case collapsed
     case middle
     case expanded
 }
 
 /// 地球在后、面板在前的布局。拖动面板顶部可以停在收起、默认和展开三个位置。
-struct FlightPanelLayout<Globe: View, Controls: View, Header: View, Content: View>: View {
-    @Binding var position: FlightPanelPosition
+struct GlobePanelLayout<Globe: View, Controls: View, Content: View>: View {
+    // 顶部只有一条横线，留出足够大的拖动区域。收起时只露出这一部分。
+    private let handleHeight: CGFloat = 36
+
+    @Binding var position: GlobePanelPosition
+    // 旁白中的面板名称，例如“机票面板”。
+    let panelName: String
     // 参数是没有被面板遮住的大小，以及地球是否完全被遮住。
     @ViewBuilder let globe: (CGSize, Bool) -> Globe
     @ViewBuilder let controls: Controls
-    @ViewBuilder let header: Header
     @ViewBuilder let content: Content
 
-    @State private var headerHeight: CGFloat = 60
     @State private var dragStartHeight: CGFloat?
     @State private var dragHeight: CGFloat?
 
@@ -34,24 +37,21 @@ struct FlightPanelLayout<Globe: View, Controls: View, Header: View, Content: Vie
         .clipped()
     }
 
-    private func height(for position: FlightPanelPosition, in size: CGSize) -> CGFloat {
+    private func height(for position: GlobePanelPosition, in size: CGSize) -> CGFloat {
         switch position {
-        case .collapsed: min(headerHeight, size.height)
-        case .middle: max(size.height * 0.5, min(headerHeight, size.height))
+        case .collapsed: min(handleHeight, size.height)
+        case .middle: max(size.height * 0.5, min(handleHeight, size.height))
         case .expanded: size.height
         }
     }
 
     private func handle(in size: CGSize) -> some View {
-        VStack(spacing: 8) {
-            Capsule().fill(Color.primary.opacity(0.35)).frame(width: 36, height: 5)
-            header
-        }
-        .padding(.horizontal)
-        .padding(.top, 8)
-        .padding(.bottom, 12)
+        Capsule()
+        .fill(Color.primary.opacity(0.35))
+        .frame(width: 36, height: 5)
+        .frame(maxWidth: .infinity)
+        .frame(height: handleHeight)
         .contentShape(Rectangle())
-        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { headerHeight = $0 }
         .gesture(
             DragGesture(coordinateSpace: .global)
                 .onChanged { value in
@@ -64,7 +64,7 @@ struct FlightPanelLayout<Globe: View, Controls: View, Header: View, Content: Vie
                 .onEnded { value in
                     let end = (dragStartHeight ?? height(for: position, in: size)) - value.predictedEndTranslation.height
                     withAnimation(.snappy) {
-                        position = FlightPanelPosition.allCases.min {
+                        position = GlobePanelPosition.allCases.min {
                             abs(height(for: $0, in: size) - end) < abs(height(for: $1, in: size) - end)
                         }!
                         dragHeight = nil
@@ -73,10 +73,11 @@ struct FlightPanelLayout<Globe: View, Controls: View, Header: View, Content: Vie
                 }
         )
         .onTapGesture { withAnimation(.snappy) { position = position == .middle ? .expanded : .middle } }
-        .accessibilityElement(children: .combine)
-        .accessibilityHint("上下轻扫调整机票面板的高度")
+        .accessibilityElement()
+        .accessibilityLabel(panelName)
+        .accessibilityHint("上下轻扫调整\(panelName)的高度")
         .accessibilityAdjustableAction { direction in
-            let all = FlightPanelPosition.allCases
+            let all = GlobePanelPosition.allCases
             let index = all.firstIndex(of: position)! + (direction == .increment ? 1 : -1)
             if all.indices.contains(index) { position = all[index] }
         }

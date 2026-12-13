@@ -18,12 +18,10 @@ struct TransportHubView: View {
             )
             .tabItem { Label("地点", systemImage: "mappin.and.ellipse") }
             .tag(Tab.places)
-            UnavailableTransportPage(
-                title: "统计", symbol: "chart.bar", message: "以后可以在这里查看每年的飞行统计。"
-            )
-            .tabItem { Label("统计", systemImage: "chart.bar") }
-            .tag(Tab.statistics)
             // 切到其他子页面后停止绘制地球。
+            StatisticsView(isActive: selectedTab == .statistics)
+                .tabItem { Label("统计", systemImage: "chart.bar") }
+                .tag(Tab.statistics)
             FlightsView(isActive: selectedTab == .flights)
                 .tabItem { Label("飞行", systemImage: "airplane") }
                 .tag(Tab.flights)

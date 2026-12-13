@@ -332,10 +332,15 @@ final class FootprintDayViewTests: XCTestCase {
         /// 等待镜头动画结束。
         func waitUntilStill() async throws {
             var last = MKMapRect.null
+            var stillCount = 0
             for _ in 0..<40 {
                 try await Task.sleep(for: .milliseconds(150))
                 let current = mapView.visibleMapRect
-                if abs(current.midX - last.midX) < 1, abs(current.width - last.width) < 1 { return }
+                let isStill = abs(current.midX - last.midX) < 1 && abs(current.midY - last.midY) < 1
+                    && abs(current.width - last.width) < 1
+                stillCount = isStill ? stillCount + 1 : 0
+                // 动画可能晚一些才开始，连续多次不动才算停稳。
+                if stillCount == 4 { return }
                 last = current
             }
             XCTFail("地图没有停稳")

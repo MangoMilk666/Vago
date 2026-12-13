@@ -51,8 +51,6 @@ struct FlightStatistics: Equatable {
 
 /// “飞行”页面的全部内容：按年份筛选后的航班、航线、机场和统计。
 struct FlightSummary {
-    private static let earthRadiusKilometers = 6_371.0
-
     // 有航班的年份，从近到远。
     let years: [Int]
     // 筛选后的航班，最近的在前。
@@ -123,8 +121,8 @@ struct FlightSummary {
             result.count += 1
             result.duration += flight.arrivalAt.timeIntervalSince(flight.departureAt)
             codes.formUnion([flight.departurePlace, flight.arrivalPlace])
-            if let start = flight.departureDirection, let end = flight.arrivalDirection {
-                result.distanceKilometers += GlobePosition.angle(start, end) * earthRadiusKilometers
+            if let kilometers = flight.shortestKilometers {
+                result.distanceKilometers += kilometers
             } else {
                 result.missingDistanceCount += 1
             }
@@ -153,6 +151,12 @@ extension TransportLeg {
 
     var departureDirection: SIMD3<Double>? { departureCoordinate.map(Self.direction) }
     var arrivalDirection: SIMD3<Double>? { arrivalCoordinate.map(Self.direction) }
+
+    /// 两端沿地球表面的最短距离；缺少坐标时为 nil。
+    var shortestKilometers: Double? {
+        guard let departureDirection, let arrivalDirection else { return nil }
+        return GlobePosition.angle(departureDirection, arrivalDirection) * FootprintGrid.earthRadius / 1_000
+    }
 
     /// 地球上的弧线；缺少坐标或路线方向不确定时为 nil。
     var arc: GlobeArc? {

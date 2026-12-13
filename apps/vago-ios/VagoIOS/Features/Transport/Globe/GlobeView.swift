@@ -47,6 +47,8 @@ struct GlobeContent: Equatable {
     // 选中航班的弧线，亮点沿它从出发地移动到目的地。
     var animatedArc: GlobeArc?
     var accent = Color.white
+    // “统计”页面显示的到过的位置，为空时不显示；颜色同样使用 accent。
+    var places: GlobePlaces?
     var palette = GlobePalette.night
 }
 

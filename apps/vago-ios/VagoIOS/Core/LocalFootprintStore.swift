@@ -74,6 +74,9 @@ final class LocalFootprintRecord {
         )
     }
 
+    /// 发生时间；到访从到达到离开，其他足迹的首尾相同。
+    fileprivate var timeRange: ClosedRange<Date> { occurredAt...max(occurredAt, endedAt ?? occurredAt) }
+
     /// 判断本机的地点名称和备注是否与服务端一致；空备注和没有备注视为相同。
     fileprivate func hasSameText(as footprint: TravelFootprint) -> Bool {
         locationName == footprint.locationName && (note ?? "") == (footprint.note ?? "")
@@ -110,8 +113,9 @@ struct FootprintChange {
     enum Kind {
         // 只新增了这些足迹，原有足迹没有变化。
         case added([TravelFootprint])
-        // 某份行程的足迹有其他变化；为空表示可能涉及全部行程。
-        case modified(tripUuid: String?)
+        // 某份行程的足迹有其他变化；tripUuid 为空表示可能涉及全部行程。
+        // times 是位置或时间有变化的足迹所在的时间，只修改文字时是空数组；为 nil 表示不知道有哪些。
+        case modified(tripUuid: String?, times: [ClosedRange<Date>]?)
     }
 
     let userUuid: String
@@ -204,19 +208,23 @@ final class LocalFootprintStore: ObservableObject {
     func saveLocal(_ items: [TravelFootprint], userUuid: String) {
         guard let context = container?.mainContext else { return }
         var hasUpdatedRecords = false
+        var times: [ClosedRange<Date>] = []
         for item in items {
             if let record = record(userUuid: userUuid, clientEventUuid: item.clientEventUuid) {
+                times.append(record.timeRange)
                 record.copyContent(from: item)
                 record.isPendingUpload = true
                 hasUpdatedRecords = true
+                times.append(record.timeRange)
             } else {
+                times.append(item.occurredAt...max(item.occurredAt, item.endedAt ?? item.occurredAt))
                 context.insert(LocalFootprintRecord(userUuid: userUuid, footprint: item, isPendingUpload: true))
             }
         }
         if save(context) {
             // 如果改写了已有足迹，它原来所在的日期也可能变化，地图需要重新读取。
             changes.send(FootprintChange(
-                userUuid: userUuid, kind: hasUpdatedRecords ? .modified(tripUuid: nil) : .added(items)
+                userUuid: userUuid, kind: hasUpdatedRecords ? .modified(tripUuid: nil, times: times) : .added(items)
             ))
         }
         localEdits.send()
@@ -230,7 +238,7 @@ final class LocalFootprintStore: ObservableObject {
         record.note = note
         record.isPendingUpload = true
         if save(context) {
-            changes.send(FootprintChange(userUuid: userUuid, kind: .modified(tripUuid: record.tripUuid)))
+            changes.send(FootprintChange(userUuid: userUuid, kind: .modified(tripUuid: record.tripUuid, times: [])))
         }
         localEdits.send()
     }
@@ -257,9 +265,11 @@ final class LocalFootprintStore: ObservableObject {
         let records = Dictionary(
             uniqueKeysWithValues: footprints(userUuid: userUuid, tripUuid: tripUuid).map { ($0.storageKey, $0) }
         )
+        var times: [ClosedRange<Date>] = []
         for item in items where item.tripUuid == tripUuid {
             let key = LocalFootprintRecord.key(userUuid: userUuid, clientEventUuid: item.clientEventUuid)
             guard let record = records[key] else {
+                times.append(item.occurredAt...max(item.occurredAt, item.endedAt ?? item.occurredAt))
                 context.insert(LocalFootprintRecord(userUuid: userUuid, footprint: item, isPendingUpload: false))
                 continue
             }
@@ -269,6 +279,7 @@ final class LocalFootprintStore: ObservableObject {
             // 如果导入到访时用户还没离开，服务端后来有了离开时间，在本机补上。
             if record.endedAt == nil, let endedAt = item.endedAt {
                 record.endedAt = endedAt
+                times.append(record.timeRange)
             }
             if record.isPendingUpload {
                 // 如果文字不同，或服务端还缺少离开时间，说明本机修改还没上传，继续等待上传。
@@ -282,11 +293,12 @@ final class LocalFootprintStore: ObservableObject {
             if record.latitude != item.latitude || record.longitude != item.longitude {
                 record.latitude = item.latitude
                 record.longitude = item.longitude
+                times.append(record.timeRange)
             }
         }
         let hasChanges = context.hasChanges
         if save(context), hasChanges {
-            changes.send(FootprintChange(userUuid: userUuid, kind: .modified(tripUuid: tripUuid)))
+            changes.send(FootprintChange(userUuid: userUuid, kind: .modified(tripUuid: tripUuid, times: times)))
         }
     }
 
@@ -315,7 +327,7 @@ final class LocalFootprintStore: ObservableObject {
     func applyImport(_ changes: FootprintImportChanges, userUuid: String) async throws {
         try await importWorker().apply(changes, userUuid: userUuid)
         revision += 1
-        self.changes.send(FootprintChange(userUuid: userUuid, kind: .modified(tripUuid: nil)))
+        self.changes.send(FootprintChange(userUuid: userUuid, kind: .modified(tripUuid: nil, times: nil)))
         localEdits.send()
     }
 
@@ -339,6 +351,17 @@ final class LocalFootprintStore: ObservableObject {
         return await Task.detached { FootprintMapWorker(modelContainer: container) }.value
     }
 
+    /// 在后台计算每日汇总，以及飞行和火车的距离。days 为 nil 时计算全部日期。
+    func statistics(
+        userUuid: String, legs: [TransportLeg], timeZone: TimeZone, days: Set<Date>?
+    ) async throws -> (days: [FootprintDaySummary], transports: [TransportDistance]) {
+        guard let container else { throw FootprintStorageError.unavailable }
+        // 每次都新建，并且离开主线程创建，理由与地图读取相同。
+        let worker = await Task.detached { FootprintStatisticsWorker(modelContainer: container) }.value
+        let summaries = try await worker.daySummaries(userUuid: userUuid, legs: legs, timeZone: timeZone, days: days)
+        return (summaries, try await worker.transportDistances(userUuid: userUuid, legs: legs))
+    }
+
     /// 判断某次导入的足迹是否可能已有服务端副本。
     func hasUploadedFootprints(userUuid: String, batchUuid: String) -> Bool {
         let user = userUuid
@@ -352,7 +375,7 @@ final class LocalFootprintStore: ObservableObject {
     func deleteImportBatch(_ batchUuid: String, userUuid: String) async throws {
         try await importWorker().delete(batchUuid: batchUuid, userUuid: userUuid)
         revision += 1
-        changes.send(FootprintChange(userUuid: userUuid, kind: .modified(tripUuid: nil)))
+        changes.send(FootprintChange(userUuid: userUuid, kind: .modified(tripUuid: nil, times: nil)))
     }
 
     private func importWorker() async throws -> FootprintImportWorker {

@@ -8,6 +8,8 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
         didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
     ) -> Bool {
         _ = LocationTrackingStore.shared
+        // 在后台记录足迹时也要记下哪些日期需要重新统计。
+        _ = FootprintStatisticsStore.shared
         return true
     }
 }

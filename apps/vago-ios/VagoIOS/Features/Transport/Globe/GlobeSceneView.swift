@@ -36,6 +36,9 @@ final class GlobeSceneView: UIView {
     private let glow = GlobeModels.glow()
     private let routeRoot = Entity()
     private let airportRoot = Entity()
+    private let placeRoot = Entity()
+    // 已经生成过的圆点，再次缩放到同一级时直接使用。
+    private var placeModels: [RouteLevel: ModelEntity] = [:]
     private let movingDot = GlobeModels.movingDot()
     private let labelLayer = UIView()
     private var labels: [String: UILabel] = [:]
@@ -68,7 +71,7 @@ final class GlobeSceneView: UIView {
 
         let anchor = AnchorEntity(world: .zero)
         movingDot.isEnabled = false
-        for entity in [ocean, land, glow, light, cameraEntity, routeRoot, airportRoot, movingDot] {
+        for entity in [ocean, land, glow, light, cameraEntity, routeRoot, airportRoot, placeRoot, movingDot] {
             anchor.addChild(entity)
         }
         arView.scene.addAnchor(anchor)
@@ -173,7 +176,7 @@ final class GlobeSceneView: UIView {
     // MARK: - 航线和机场
 
     /// 高度和线宽每变化 √2 倍才进入下一级，同一级内的小幅缩放不重新生成航线。
-    private struct RouteLevel: Equatable {
+    private struct RouteLevel: Hashable {
         private let altitudeStep: Int
         private let unitStep: Int
 
@@ -189,18 +192,34 @@ final class GlobeSceneView: UIView {
 
     private func contentChanged() {
         rebuildAirports()
+        placeModels = [:]
         // 视角可能还没有确定，此时由 cameraChanged 生成。
         routeLevel = nil
         dotProgress = 0
         movingDot.isEnabled = false
         cameraChanged()
         updateDisplayLink()
-        accessibilityLabel = "地球，\(content.routes.count) 条航线，\(content.airports.count) 个机场"
+        accessibilityLabel = content.places.map { "地球，到过 \($0.count) 个位置" }
+            ?? "地球，\(content.routes.count) 条航线，\(content.airports.count) 个机场"
+    }
+
+    /// 显示当前缩放级别的圆点，直径在屏幕上约为 4 pt。
+    private func showPlaces(at level: RouteLevel) {
+        placeRoot.children.removeAll()
+        guard let places = content.places, places.count > 0 else { return }
+        if placeModels[level] == nil {
+            let directions = places.levels[GlobePlaces.level(cameraAltitude: level.altitude)]
+            placeModels[level] = GlobeModels.places(
+                GlobeDiscMesh(directions: directions, radius: 2 * level.unit), color: UIColor(content.accent)
+            )
+        }
+        placeRoot.addChild(placeModels[level]!)
     }
 
     private func rebuildRoutes() {
         let level = RouteLevel(camera: camera, unit: camera.lengthPerPoint(in: viewport))
         routeLevel = level
+        showPlaces(at: level)
         routeRoot.children.removeAll()
         let hasHighlight = !content.highlightedRouteIDs.isEmpty
         // 透明度相同的航线合并成一个网格。

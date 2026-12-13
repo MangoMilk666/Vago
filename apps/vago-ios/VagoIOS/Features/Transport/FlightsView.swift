@@ -27,7 +27,7 @@ struct FlightsView: View {
     @State private var selection: Selection?
     // 每次加 1，机票列表就滚动到选中的航班。
     @State private var scrollRequest = 0
-    @State private var panelPosition = FlightPanelPosition.middle
+    @State private var panelPosition = GlobePanelPosition.middle
     @State private var command = GlobeCommand(id: 0, action: .fit([]), isAnimated: false)
     @State private var editor: Editor?
     @State private var flightToDelete: TransportLeg?
@@ -41,8 +41,8 @@ struct FlightsView: View {
                     // 地球画布会伸到年份按钮下面，看不见但仍能接收点击，所以按钮要放在最上层。
                     yearPicker(summary.years).zIndex(1)
                 }
-                FlightPanelLayout(
-                    position: $panelPosition,
+                GlobePanelLayout(
+                    position: $panelPosition, panelName: "机票面板",
                     globe: { visibleSize, isHidden in
                         GlobeView(
                             content: globeContent(summary), visibleSize: visibleSize, command: command,
@@ -50,7 +50,6 @@ struct FlightsView: View {
                         )
                     },
                     controls: { controls(summary) },
-                    header: { panelHeader(summary.statistics) },
                     content: { panelContent(summary) }
                 )
             }
@@ -202,15 +201,6 @@ struct FlightsView: View {
             .background(Color.primary.opacity(year == value ? 0.24 : 0.06), in: Capsule())
             .buttonStyle(.plain)
             .accessibilityAddTraits(year == value ? .isSelected : [])
-    }
-
-    private func panelHeader(_ statistics: FlightStatistics) -> some View {
-        Text("\(statistics.count) 次飞行 · \(FlightText.distance(statistics.distanceKilometers))")
-            .font(.headline)
-            // 大字号时缩小到一行内，距离不会被截断。
-            .lineLimit(1)
-            .minimumScaleFactor(0.5)
-            .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private func panelContent(_ summary: FlightSummary) -> some View {

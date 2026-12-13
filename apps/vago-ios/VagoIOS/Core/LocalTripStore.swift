@@ -46,6 +46,23 @@ enum CalendarDay {
 
     static func previous(_ day: Date) -> Date { utcCalendar.date(byAdding: .day, value: -1, to: day)! }
 
+    /// 某个日期所在月份的第一天。
+    static func monthStart(of day: Date) -> Date {
+        utcCalendar.date(from: utcCalendar.dateComponents([.year, .month], from: day))!
+    }
+
+    /// 某个日期所在年份的第一天。
+    static func yearStart(of day: Date) -> Date {
+        utcCalendar.date(from: utcCalendar.dateComponents([.year], from: day))!
+    }
+
+    static func nextMonth(_ day: Date) -> Date { utcCalendar.date(byAdding: .month, value: 1, to: day)! }
+
+    static func nextYear(_ day: Date) -> Date { utcCalendar.date(byAdding: .year, value: 1, to: day)! }
+
+    /// 星期几，1 表示周日，7 表示周六。
+    static func weekday(of day: Date) -> Int { utcCalendar.component(.weekday, from: day) }
+
     /// 某个日期在指定时区从 0 点到次日 0 点的时间范围，不含次日 0 点。
     static func interval(of day: Date, in timeZone: TimeZone) -> Range<Date> {
         var calendar = Calendar(identifier: .gregorian)

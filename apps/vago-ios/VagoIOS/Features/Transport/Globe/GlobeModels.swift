@@ -13,15 +13,20 @@ enum GlobeModels {
     private static let glowTexture = makeGlowTexture()
 
     // 海洋、陆地、光晕和亮点创建时没有颜色，由地球视图按当前配色设置材质。
-    static func ocean() -> ModelEntity { ModelEntity(mesh: sphereMesh(stepDegrees: 2)) }
+    // “飞行”和“统计”各有一个地球，网格只生成或读取一次，两者共用。
+    static func ocean() -> ModelEntity { ModelEntity(mesh: oceanMesh) }
 
-    static func land() -> ModelEntity {
+    static func land() -> ModelEntity { landModel.clone(recursive: true) }
+
+    private static let oceanMesh = sphereMesh(stepDegrees: 2)
+
+    private static let landModel: ModelEntity = {
         do {
             return try ModelEntity.loadModel(named: "land")
         } catch {
             fatalError("陆地模型无法读取：\(error)")
         }
-    }
+    }()
 
     /// 球体边缘外的光晕，是一张放在球心、朝向相机的图片。
     static func glow() -> ModelEntity {
@@ -78,6 +83,14 @@ enum GlobeModels {
         entity.orientation = simd_quatf(from: [0, 1, 0], to: SIMD3<Float>(direction))
         entity.position = SIMD3<Float>(direction * GlobeArc.groundRadius)
         return entity
+    }
+
+    /// 到过的位置，全部圆点合成一个模型。
+    static func places(_ mesh: GlobeDiscMesh, color: UIColor) -> ModelEntity {
+        ModelEntity(
+            mesh: makeMesh(positions: mesh.positions, normals: mesh.normals, triangles: mesh.triangles),
+            materials: [UnlitMaterial(color: color)]
+        )
     }
 
     /// 沿选中航线移动的亮点，尺寸单位为 pt。

@@ -48,12 +48,20 @@ struct FootprintTrack: Identifiable {
         let edgeSpeeds: [Double]
     }
 
+    /// 停留以外的一个实际足迹点，坐标没有平滑；accuracy 是定位精度，单位米。
+    struct Position {
+        let point: CGPoint
+        let accuracy: Double
+    }
+
     let id: String
     let plane: FootprintPlane
     let paths: [Path]
     // 相距很远的两个相邻点只能推断为连续，画成虚线。
     let inferredEdges: [[CGPoint]]
     var stays: [FootprintStay]
+    // 已经剔除飞点，用于统计到过的位置，不参与画线。
+    let movingPositions: [Position]
     // 整段只剩一个自动点时没有线可画，单独显示成小圆点。
     let isolatedCoordinate: CLLocationCoordinate2D?
 }
@@ -66,7 +74,7 @@ enum FootprintTrackBuilder {
 
     // 旧数据没有精度字段时使用的估计值。
     private static let assumedAccuracyMeters = 15.0
-    private static let maximumSpikeLength = 3
+    static let maximumSpikeLength = 3
     private static let spikeNeighborCount = 10
     private static let minimumSpikeDistanceMeters = 100.0
 
@@ -127,6 +135,7 @@ enum FootprintTrackBuilder {
             appendPaths(from: vertices, to: &paths, inferredEdges: &inferredEdges)
         }
 
+        let stayIndexes = IndexSet(anchors.filter(\.isStay).flatMap(\.range))
         return FootprintTrack(
             id: segment.id,
             plane: plane,
@@ -139,6 +148,9 @@ enum FootprintTrackBuilder {
                     arrivedAt: Date(timeIntervalSince1970: anchor.arrival),
                     departedAt: Date(timeIntervalSince1970: anchor.departure)
                 )
+            },
+            movingPositions: samples.indices.filter { !stayIndexes.contains($0) }.map {
+                FootprintTrack.Position(point: samples[$0].point, accuracy: samples[$0].accuracy)
             },
             isolatedCoordinate: samples.count == 1 && anchors.isEmpty ? plane.coordinate(for: samples[0].point) : nil
         )

@@ -124,7 +124,7 @@ final class FootprintRepository: ObservableObject {
     private func handle(_ change: FootprintChange) {
         guard let target, change.userUuid == target.userUuid else { return }
         switch change.kind {
-        case .modified(let tripUuid):
+        case .modified(let tripUuid, _):
             guard tripUuid == nil || tripUuid == target.tripUuid else { return }
             discardLoadedData()
             refresh()
