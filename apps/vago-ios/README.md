@@ -2,7 +2,7 @@
 
 Vago 的原生 iOS 基础客户端。它使用 **Swift + SwiftUI**，直接调用 FastAPI `/api/v1` API，不经过 React、Vite Proxy 或旧 Spring Boot 服务。
 
-这份文档面向熟悉 Python FastAPI / Java Spring Boot、但刚开始接触 iOS 的开发者。当前项目刻意保持小而完整：已跑通登录、会话、当前行程、日程、个人资料与基础足迹采集；照片、迷雾地图与旅行回忆属于后续能力。
+这份文档面向熟悉 Python FastAPI / Java Spring Boot、但刚开始接触 iOS 的开发者。当前项目刻意保持小而完整：已跑通登录、会话、当前行程、日程、个人资料与基础足迹采集；照片与旅行回忆属于后续能力。
 
 ## 当前能力
 
@@ -240,7 +240,7 @@ apps/vago-ios/Tools/.venv/bin/python apps/vago-ios/Tools/build_land_mesh.py land
 
 定位权限为“始终”、已选定记录行程且“持续记录足迹”打开时，App 自动记录，约每移动 20 米生成一个点，切换应用或锁屏后不停止。系统结束 App 后，较大的位置变化会让系统在后台重新启动 App 并继续记录，中间的路程没有足迹。用户强制退出 App 后，iOS 不保证自动重新启动。完整规则见[足迹设计](../../docs/modules/footprint/ios/design.md)。
 
-卸载 App 会删除只存在本机的数据。卸载前可在“我的 > 数据”中导出文件，之后重新导入，规则见[数据导入与导出设计](../../docs/modules/data-transfer/README.md)。反向地理编码、照片上传、迷雾地图和删除全部云端数据暂未实现。
+卸载 App 会删除只存在本机的数据。卸载前可在“我的 > 数据”中导出文件，之后重新导入，规则见[数据导入与导出设计](../../docs/modules/data-transfer/README.md)。反向地理编码、照片上传和删除全部云端数据暂未实现。
 
 首次在模拟器测试时，在 Simulator 的 **Features > Location** 选择一个预设位置或 GPX 路线，先在行程详情中设置足迹记录行程，随后在 App 的“记录”页点击“开始记录”。真机需在系统弹窗中允许定位权限，选择“始终”后改为自动持续记录。API 数据库迁移请在 `services/vago-ai` 中执行：
 

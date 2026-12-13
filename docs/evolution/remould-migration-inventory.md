@@ -128,7 +128,7 @@ Java 当前依赖 Python AI 服务维护攻略向量索引：
 | Guide likes / discover | 从核心移除 | 除非未来分享能力确实需要，否则不迁入目标后端 |
 | Public feed / follow / comments | 移除 | 当前 Web 路由未发现，不应进入目标架构 |
 | Footprints | Phase 8 基础已完成 | FastAPI GPS/打卡事实表、幂等同步 API 与 iOS 前台采集、MapKit 已落地；统计与 Web 浏览后续建设 |
-| Fog-of-world map | 后续建设 | 第一版保持简单，避免过早引入复杂 GIS |
+| Fog-of-world map | 不再纳入需求 | 2026-12-13 由用户确认废弃 |
 | Photos / notes | 后续建设 | 二进制照片使用对象存储 |
 | Travel Memory | 后续建设 | 必须基于真实事实数据生成 |
 | Native iOS | Phase 8 基础已完成 | SwiftUI 直连 FastAPI，覆盖登录、当前行程、前台 GPS、离线队列、轨迹与打卡 |

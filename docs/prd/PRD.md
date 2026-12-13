@@ -204,7 +204,7 @@ Travel Memory 不只是总结文章。它必须区分 confirmed facts、generate
 | User / Auth | JWT、用户隔离、资料与会话、明确旅行偏好 | 更完整的数据管理与可审视信号 |
 | Personal Travel Knowledge | KnowledgeSource、文本/`.md/.txt`、可选索引 | URL 与更多资料来源的受控导入 |
 | Plan / Trip / Itinerary | 核心 CRUD、计划转行程、生命周期和日程编辑；行程与日程可在 Web 和 iOS 编辑，iOS 可离线使用 | 约束表达、受确认的 Agent action |
-| Footprint / Check-in | “始终”权限下持续记录、默认只存手机、用户可选上传、统一足迹点位事实、iOS/Web 轨迹、历史行程浏览与打卡详情 | 视觉与性能验收、Fog 实验及旅行事实扩展 |
+| Footprint / Check-in | “始终”权限下持续记录、默认只存手机、用户可选上传、统一足迹点位事实、iOS/Web 轨迹、历史行程浏览与打卡详情 | 视觉与性能验收、旅行事实扩展 |
 | Photos / Notes | 未开发 | 绑定 Trip / Day / Spot / Check-in，二进制走对象存储 |
 | Travel Memory | 已结束行程事实快照与可编辑叙事基础 | grounded summary、timeline、highlights 与长期学习闭环 |
 | Preferences | 明确旅行偏好与用户设置基础 | learned signals 的来源、审视与确认边界 |
@@ -292,4 +292,5 @@ External Tools 是未来补足现实世界临时信息的能力边界。候选�
 - React Web 与 Native SwiftUI iOS 的分工保持不变。
 - MySQL 保存结构化旅行事实；Qdrant 仅保存可选语义检索所需向量数据；原始媒体未来使用对象存储。
 - 当前仅支持纯文本与 `.md/.txt` KnowledgeSource；PDF、DOCX 和复杂 ingestion platform 不在本阶段范围。
+- 世界迷雾（World Fog，用雾遮盖没去过的区域）不再纳入需求。
 - 不实现后台持续定位、多 Agent、复杂 GIS、自动 booking/payment 或未经确认的 Agent 写操作。

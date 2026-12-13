@@ -794,6 +794,8 @@ Marina Bay Sands
 
 ## 10. World Fog / Explored World
 
+> **不再纳入需求（2026-12-13）。** 本节及本文其他位置的世界迷雾内容仅作历史记录。
+
 ### 10.1 Concept
 
 World Fog 表示用户“探索过哪些空间”，而不是用户的具体移动路线。
