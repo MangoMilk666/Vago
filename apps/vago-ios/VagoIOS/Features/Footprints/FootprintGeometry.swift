@@ -20,7 +20,7 @@ enum FootprintRouteBuilder {
     private static let maximumHardGap: TimeInterval = 2 * 60 * 60
     private static let maximumContinuousDistanceMeters: CLLocationDistance = 5_000
     private static let maximumTrustedAccuracyMeters: CLLocationAccuracy = 100
-    private static let maximumLikelyContinuousSpeedMetersPerSecond: CLLocationSpeed = 55
+    static let maximumLikelyContinuousSpeedMetersPerSecond: CLLocationSpeed = 55
 
     static func segments(from locations: [FootprintDisplayPoint]) -> [FootprintSegment] {
         // 保留质量差或坐标无效的时间位置作为断线信号，不能先过滤后把它两侧的样本直接连上。
@@ -98,20 +98,30 @@ enum FootprintRouteBuilder {
 
     /// 过滤有效的坐标
     private static func isValidCoordinate(_ location: FootprintDisplayPoint) -> Bool {
-        location.latitude.isFinite && location.longitude.isFinite
-            && (-90...90).contains(location.latitude)
-            && (-180...180).contains(location.longitude)
+        isValidCoordinate(latitude: location.latitude, longitude: location.longitude)
+    }
+
+    /// 判断经纬度是否是地球上的有效坐标。
+    static func isValidCoordinate(latitude: Double, longitude: Double) -> Bool {
+        latitude.isFinite && longitude.isFinite
+            && (-90...90).contains(latitude)
+            && (-180...180).contains(longitude)
     }
 
     private static func isUsableMotion(_ location: FootprintDisplayPoint) -> Bool {
         guard location.kind == .automaticGPS else { return true }
+        return isUsableMotion(accuracyM: location.accuracyM, speedMps: location.speedMps)
+    }
+
+    /// 判断自动 GPS 点的精度和速度是否可信。
+    static func isUsableMotion(accuracyM: Double?, speedMps: Double?) -> Bool {
         // 分支条件：无精度的旧点可兼容；负值、非有限值和超过 100 米的低质量自动点成为断点。
-        if let accuracy = location.accuracyM,
+        if let accuracy = accuracyM,
            (!accuracy.isFinite || accuracy < 0 || accuracy > maximumTrustedAccuracyMeters) {
             return false
         }
         // 分支条件：速度缺失的旧点可兼容；负值或非有限速度字段不用于可信轨迹。
-        if let speed = location.speedMps, (!speed.isFinite || speed < 0) {
+        if let speed = speedMps, (!speed.isFinite || speed < 0) {
             return false
         }
         return true

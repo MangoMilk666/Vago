@@ -1,5 +1,4 @@
 import CoreLocation
-import MapKit
 import SwiftUI
 
 /// 旅行中记录页：以地图作为主画布，叠加定位控制与手动打卡入口。
@@ -26,6 +25,8 @@ struct TrackingView: View {
     // 用户点“打卡”时冻结这一次的新位置，填写表单期间不会因共享位置过期而禁用提交。
     @State private var checkinLocation: CurrentLocationFix?
     @State private var isNearbyCheckinAlertPresented = false
+    // 已经请求过当前位置的行程，和已经决定过地图初始位置的行程。
+    @State private var requestedLocationTripUuid: String?
     @State private var locatedTripUuid: String?
     // 每次点击定位按钮递增，Canvas 据此恢复跟随模式；不是位置数据本身。
     @State private var locateRequestID = 0
@@ -33,7 +34,17 @@ struct TrackingView: View {
     @State private var areFootprintSamplesVisible = false
     // 保存提示的异步任务，以便连续打卡或离开页面时取消旧的三秒计时。
     @State private var messageDismissTask: Task<Void, Never>?
+    @State private var isPageVisible = false
+    // 定位和方向每秒都可能刷新界面，待上传数量只在足迹写入后查询一次。
+    @State private var pendingUploadCount = 0
     @Environment(\.scenePhase) private var scenePhase
+
+    // 页面上下浮层的高度，地图取景时避开。
+    private static let coveredInsets = UIEdgeInsets(top: 108, left: 0, bottom: 124, right: 0)
+
+    private var recordingTransportLegs: [TransportLeg] {
+        tripContext.recordingTrip.map { tripContext.transportLegs(tripUuid: $0.uuid) } ?? []
+    }
 
     var body: some View {
         Group {
@@ -56,18 +67,20 @@ struct TrackingView: View {
         // 让 Tab 内的每一种状态都按屏幕可用空间布局，而不是跟随内容高度收缩。
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .task(id: tripContext.recordingTrip?.uuid) { showRecordingTrip() }
-        .onChange(of: footprintStore.revision) { _, _ in
-            // 在后台持续记录时不更新地图，回到前台后再一次读取。
-            if scenePhase != .background {
-                footprintRepository.reload()
-            }
+        .onChange(of: recordingTransportLegs) { _, _ in showRecordingTrip() }
+        .onChange(of: footprintRepository.content?.selection) { _, _ in locateWhenShowingToday() }
+        .onChange(of: footprintStore.revision) { _, _ in updatePendingUploadCount() }
+        .onChange(of: sync.isFootprintUploadEnabled) { _, _ in updatePendingUploadCount() }
+        .onChange(of: scenePhase) { _, _ in updateVisibility() }
+        .onAppear {
+            isPageVisible = true
+            updateVisibility()
         }
-        .onChange(of: scenePhase) { _, phase in
-            if phase == .active {
-                footprintRepository.reload()
-            }
+        .onDisappear {
+            isPageVisible = false
+            updateVisibility()
+            messageDismissTask?.cancel()
         }
-        .onDisappear { messageDismissTask?.cancel() }
         .sheet(isPresented: $isCheckinSheetPresented) {
             CheckinSheet(
                 errorMessage: $checkinError,
@@ -86,11 +99,11 @@ struct TrackingView: View {
         ZStack {
             // 地图延伸至屏幕边缘并位于 TabBar 下方，保持 Apple Maps 式的连续地图画布。
             TravelMapCanvas(
-                locations: footprintRepository.displayPoints,
-                transportLegs: tripContext.transportLegs(tripUuid: trip.uuid),
+                content: footprintRepository.content,
                 currentLocation: tracking.currentLocation,
                 locateRequestID: locateRequestID,
                 areFootprintSamplesVisible: areFootprintSamplesVisible,
+                coveredInsets: Self.coveredInsets,
                 onSelectCheckin: { checkin in
                     checkinDetailError = ""
                     selectedCheckin = checkin
@@ -100,6 +113,7 @@ struct TrackingView: View {
 
             TravelMapControls(
                 trip: trip,
+                footprintRepository: footprintRepository,
                 recordingMode: tracking.recordingMode,
                 isTracking: tracking.isTracking,
                 isRefreshing: isRefreshing,
@@ -153,13 +167,34 @@ struct TrackingView: View {
 
     private func showRecordingTrip() {
         guard let trip = tripContext.recordingTrip, let userUuid = session.profile?.uuid else { return }
-        footprintRepository.show(userUuid: userUuid, tripUuid: trip.uuid)
+        footprintRepository.show(userUuid: userUuid, tripUuid: trip.uuid, legs: recordingTransportLegs)
+        updatePendingUploadCount()
         // 切换到新的记录行程时请求一次当前位置，定位本身不会保存足迹。
-        if locatedTripUuid != trip.uuid {
-            locatedTripUuid = trip.uuid
-            locateRequestID += 1
+        if requestedLocationTripUuid != trip.uuid {
+            requestedLocationTripUuid = trip.uuid
             tracking.requestCurrentLocation()
         }
+    }
+
+    /// 切换到新的记录行程后，如果显示的是今天，让地图跟随当前位置；如果是以前的日期，保留当天范围。
+    private func locateWhenShowingToday() {
+        guard let trip = tripContext.recordingTrip, let selection = footprintRepository.content?.selection,
+              locatedTripUuid != trip.uuid else { return }
+        locatedTripUuid = trip.uuid
+        if selection == .day(footprintRepository.today) {
+            locateRequestID += 1
+        }
+    }
+
+    /// 页面被其他标签遮住或 App 在后台时不更新地图，重新显示后再一次读取。
+    private func updateVisibility() {
+        footprintRepository.setVisible(isPageVisible && scenePhase != .background)
+    }
+
+    private func updatePendingUploadCount() {
+        // 如果没有打开上传，界面不显示这个数量，不必查询。
+        guard sync.isFootprintUploadEnabled, let userUuid = session.profile?.uuid else { return }
+        pendingUploadCount = footprintStore.pendingCount(userUuid: userUuid)
     }
 
     private func refreshMap() async {
@@ -170,15 +205,14 @@ struct TrackingView: View {
     }
 
     private var storageDescription: String {
-        guard sync.isFootprintUploadEnabled, let userUuid = session.profile?.uuid else {
+        guard sync.isFootprintUploadEnabled else {
             return "足迹只保存在本机，可在“我的”中打开云端上传"
         }
         // 如果行程已在网页端删除，足迹不能再上传。
         if let trip = tripContext.recordingTrip, tripContext.removedOnServerUuids.contains(trip.uuid) {
             return "行程已在网页端删除，足迹只保存在本机"
         }
-        let count = footprintStore.pendingCount(userUuid: userUuid)
-        return count == 0 ? "本机足迹已全部上传" : "\(count) 条足迹等待上传"
+        return pendingUploadCount == 0 ? "本机足迹已全部上传" : "\(pendingUploadCount) 条足迹等待上传"
     }
 
     private func prepareCheckin() async {
@@ -197,18 +231,18 @@ struct TrackingView: View {
     }
 
     private func createCheckin(for trip: Trip, location: CurrentLocationFix, locationName: String, note: String) {
+        guard let userUuid = session.profile?.uuid else {
+            checkinError = "登录资料暂不可用，请稍后重试。"
+            return
+        }
         // 分支条件：30 米内已有打卡时不禁用表单按钮，而是保留用户输入并弹出明确的换位置提示。
-        if footprintRepository.displayPoints.contains(where: { point in
-            point.kind == .manualCheckin
-                && CLLocation(latitude: point.latitude, longitude: point.longitude)
+        // 地图可能只显示某一天，所以要检查这份行程的全部打卡。
+        if footprintStore.manualCheckins(userUuid: userUuid, tripUuid: trip.uuid).contains(where: { checkin in
+            CLLocation(latitude: checkin.latitude, longitude: checkin.longitude)
                 .distance(from: CLLocation(latitude: location.coordinate.latitude, longitude: location.coordinate.longitude))
                 < 30
         }) {
             isNearbyCheckinAlertPresented = true
-            return
-        }
-        guard let userUuid = session.profile?.uuid else {
-            checkinError = "登录资料暂不可用，请稍后重试。"
             return
         }
         if let error = textLimitError(locationName: locationName, note: note) {

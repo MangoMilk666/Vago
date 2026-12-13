@@ -105,14 +105,29 @@ final class LocalFootprintRecord {
     }
 }
 
+/// 某个账号的足迹发生了哪些变化，地图据此决定要更新多少内容。
+struct FootprintChange {
+    enum Kind {
+        // 只新增了这些足迹，原有足迹没有变化。
+        case added([TravelFootprint])
+        // 某份行程的足迹有其他变化；为空表示可能涉及全部行程。
+        case modified(tripUuid: String?)
+    }
+
+    let userUuid: String
+    let kind: Kind
+}
+
 /// 本机足迹数据库，按账号隔离。服务端返回的内容只能补充或更新这里的记录，不能删除它们。
 @MainActor
 final class LocalFootprintStore: ObservableObject {
     static let shared = LocalFootprintStore()
 
     @Published private(set) var persistenceError: String? = nil
-    // 每次成功写入都会增加，地图据此重新读取。
+    // 每次成功写入都会增加，待上传数量等文字据此更新。
     @Published private(set) var revision = 0
+    // 地图内容有变化时发出，上传标记的变化不包含在内。
+    let changes = PassthroughSubject<FootprintChange, Never>()
     // 本机新增或修改足迹后发出通知，上传服务据此安排上传。
     let localEdits = PassthroughSubject<Void, Never>()
     private let container: ModelContainer?
@@ -148,7 +163,19 @@ final class LocalFootprintStore: ObservableObject {
 
     /// 判断某份行程在本机是否有足迹。
     func hasFootprints(userUuid: String, tripUuid: String) -> Bool {
-        !footprints(userUuid: userUuid, tripUuid: tripUuid).isEmpty
+        guard let context = container?.mainContext else { return false }
+        let user = userUuid
+        let trip = tripUuid
+        var descriptor = FetchDescriptor<LocalFootprintRecord>(
+            predicate: #Predicate { $0.userUuid == user && $0.tripUuid == trip }
+        )
+        descriptor.fetchLimit = 1
+        do {
+            return try !context.fetch(descriptor).isEmpty
+        } catch {
+            persistenceError = "本地足迹读取失败：\(error.localizedDescription)"
+            return false
+        }
     }
 
     /// 尚未上传或上传后又改过的足迹，按发生时间排列。
@@ -176,15 +203,22 @@ final class LocalFootprintStore: ObservableObject {
     /// 保存在本机产生或修改的足迹，并标记为待上传；已知的服务端编号会保留，之后按修改上传。
     func saveLocal(_ items: [TravelFootprint], userUuid: String) {
         guard let context = container?.mainContext else { return }
+        var hasUpdatedRecords = false
         for item in items {
             if let record = record(userUuid: userUuid, clientEventUuid: item.clientEventUuid) {
                 record.copyContent(from: item)
                 record.isPendingUpload = true
+                hasUpdatedRecords = true
             } else {
                 context.insert(LocalFootprintRecord(userUuid: userUuid, footprint: item, isPendingUpload: true))
             }
         }
-        save(context)
+        if save(context) {
+            // 如果改写了已有足迹，它原来所在的日期也可能变化，地图需要重新读取。
+            changes.send(FootprintChange(
+                userUuid: userUuid, kind: hasUpdatedRecords ? .modified(tripUuid: nil) : .added(items)
+            ))
+        }
         localEdits.send()
     }
 
@@ -195,7 +229,9 @@ final class LocalFootprintStore: ObservableObject {
         record.locationName = locationName
         record.note = note
         record.isPendingUpload = true
-        save(context)
+        if save(context) {
+            changes.send(FootprintChange(userUuid: userUuid, kind: .modified(tripUuid: record.tripUuid)))
+        }
         localEdits.send()
     }
 
@@ -215,7 +251,8 @@ final class LocalFootprintStore: ObservableObject {
 
     /// 把服务端副本合并到本机。服务端没有返回的记录原样保留；本机改过但还没上传的文字也不会被覆盖。
     func mergeRemote(_ items: [TravelFootprint], userUuid: String, tripUuid: String) {
-        guard let context = container?.mainContext else { return }
+        // 如果服务端没有这份行程的足迹，不必读出本机的全部记录。
+        guard !items.isEmpty, let context = container?.mainContext else { return }
         // 一次读出整份行程再比对，避免每条足迹都查一次数据库。
         let records = Dictionary(
             uniqueKeysWithValues: footprints(userUuid: userUuid, tripUuid: tripUuid).map { ($0.storageKey, $0) }
@@ -247,7 +284,10 @@ final class LocalFootprintStore: ObservableObject {
                 record.longitude = item.longitude
             }
         }
-        save(context)
+        let hasChanges = context.hasChanges
+        if save(context), hasChanges {
+            changes.send(FootprintChange(userUuid: userUuid, kind: .modified(tripUuid: tripUuid)))
+        }
     }
 
     /// GPS 批次上传成功后取消待上传标记，记录本身继续留在手机上。
@@ -275,7 +315,28 @@ final class LocalFootprintStore: ObservableObject {
     func applyImport(_ changes: FootprintImportChanges, userUuid: String) async throws {
         try await importWorker().apply(changes, userUuid: userUuid)
         revision += 1
+        self.changes.send(FootprintChange(userUuid: userUuid, kind: .modified(tripUuid: nil)))
         localEdits.send()
+    }
+
+    /// 在后台读取一份行程有足迹的日期、全部位置、打卡和到访。
+    func mapOverview(
+        userUuid: String, tripUuid: String, legs: [TransportLeg], timeZone: TimeZone
+    ) async throws -> FootprintOverview {
+        try await mapWorker().overview(userUuid: userUuid, tripUuid: tripUuid, legs: legs, timeZone: timeZone)
+    }
+
+    /// 在后台读取某一天的足迹，并生成当天的地图内容。
+    func mapDay(
+        _ day: Date, userUuid: String, tripUuid: String, legs: [TransportLeg], timeZone: TimeZone
+    ) async throws -> FootprintDayMap {
+        try await mapWorker().dayMap(day, userUuid: userUuid, tripUuid: tripUuid, legs: legs, timeZone: timeZone)
+    }
+
+    private func mapWorker() async throws -> FootprintMapWorker {
+        guard let container else { throw FootprintStorageError.unavailable }
+        // 每次都新建，避免读到以前缓存在 ModelContext 中的旧内容；创建要离开主线程，理由与导入相同。
+        return await Task.detached { FootprintMapWorker(modelContainer: container) }.value
     }
 
     /// 判断某次导入的足迹是否可能已有服务端副本。
@@ -291,6 +352,7 @@ final class LocalFootprintStore: ObservableObject {
     func deleteImportBatch(_ batchUuid: String, userUuid: String) async throws {
         try await importWorker().delete(batchUuid: batchUuid, userUuid: userUuid)
         revision += 1
+        changes.send(FootprintChange(userUuid: userUuid, kind: .modified(tripUuid: nil)))
     }
 
     private func importWorker() async throws -> FootprintImportWorker {
@@ -316,13 +378,17 @@ final class LocalFootprintStore: ObservableObject {
         }
     }
 
-    private func save(_ context: ModelContext) {
+    /// 判断本次修改是否保存成功，失败原因写入 persistenceError。
+    @discardableResult
+    private func save(_ context: ModelContext) -> Bool {
         do {
             try context.save()
             persistenceError = nil
             revision += 1
+            return true
         } catch {
             persistenceError = "本地足迹保存失败：\(error.localizedDescription)"
+            return false
         }
     }
 }

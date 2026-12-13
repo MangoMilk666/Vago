@@ -46,9 +46,11 @@ Travel Map 展示用户自己的当前位置、旅行足迹点位和主动打卡
 
 路线使用描边与主线，停留画成圆点，距离超过 150 米的推断连接画成虚线。iOS 默认不显示自动 GPS 圆点，可在地图图层菜单中打开；打开后，地图可见宽度超过约 2.5 公里时仍隐藏，街道级使用较小圆点，并按投影后的约 30 pt 间距在所有轨迹段之间统一避让。段首尾和明显转角优先，但不能与其他自动点或手动打卡标记堆叠。手动打卡始终独立可见。隐藏自动点仅改变显示，不改路线或打卡。地图自动取景使用可信路线点与有效打卡，不被劣质 GPS 拉远。
 
+iOS 一次只连接所选日期的足迹，或者在“全部”中只画位置而不连线；记录页和历史行程地图使用同一规则，见[按天查看与“全部”](day-view.md)。Web 仍显示整份行程的连线。
+
 iOS 的连续段保留全部可信足迹点位，用相邻事实判断连接。构段之后，`FootprintTrackBuilder` 依次剔除突然飞出又飞回的点、把停留合并为圆点、按 GPS 精度平滑移动坐标；`FootprintTrackDrawing` 再按当前缩放抽稀、圆滑转角，并按时间先后或移动速度分色。手动打卡坐标始终原样经过。这些处理都不改变原始足迹或已判定的段边界，停留与速度档位是推断结果，不写回服务端。参数与试算依据见[轨迹渲染检查与改进方案](track-rendering-review.md)。
 
-Web 目前仍按自身的显示规则绘制，Leaflet 的 `smoothFactor` 用于折线简化，不等同曲线平滑。平滑和圆角不是道路匹配，也不是用户实际走过的额外事实。历史段的缓存、增量重绘、视口查询或服务端聚合只在实测性能需要时引入。
+Web 目前仍按自身的显示规则绘制，Leaflet 的 `smoothFactor` 用于折线简化，不等同曲线平滑。平滑和圆角不是道路匹配，也不是用户实际走过的额外事实。Web 的历史段缓存、增量重绘、视口查询或服务端聚合只在实测性能需要时引入。
 
 ## 打卡与未来能力
 
@@ -60,7 +62,7 @@ World Fog / Explored Area 是基于已保存旅行事实的未来实验，不是
 
 ## 代码与验证入口
 
-- iOS：`apps/vago-ios/VagoIOS/Features/Footprints/`、`Core/LocationTrackingStore.swift`（定位与记录）、`Core/LocalFootprintStore.swift`（本机足迹数据库）、`Core/CloudSyncStore.swift`（上传与下载）、`Core/FootprintRepository.swift`（地图读取）。
+- iOS：`apps/vago-ios/VagoIOS/Features/Footprints/`、`Core/LocationTrackingStore.swift`（定位与记录）、`Core/LocalFootprintStore.swift`（本机足迹数据库）、`Core/CloudSyncStore.swift`（上传与下载）、`Core/FootprintRepository.swift`（所选日期和地图内容）。
 - Web：`apps/vago-web/src/pages/FootprintPage.jsx`、`src/utils/footprintGeometry.js`。
 - 后端：`services/vago-ai/app/footprints/`；统一足迹事实表为 `travel_footprints`，经纬度列必须是 `DOUBLE`；MySQL `FLOAT` 读回时只有 6 位有效数字，会让位置偏移几十米。
 - 仍待视觉与性能验收的项目、数据集和交付边界见 [实施计划](implementation-plan.md)。

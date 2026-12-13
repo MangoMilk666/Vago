@@ -97,15 +97,19 @@ final class LocalFootprintStoreTests: XCTestCase {
         XCTAssertNil(defaults.data(forKey: key))
     }
 
-    /// 测试：地图直接读取本机足迹，并按时间排列。
-    func testRepositoryShowsLocalFootprintsInOrder() {
+    /// 测试：服务端返回的内容与本机完全相同时，不要求地图重新读取。
+    func testUnchangedRemoteSnapshotDoesNotReloadMap() {
         let store = LocalFootprintStore(inMemory: true)
-        store.saveLocal([checkin(name: "后", second: 200), checkin(name: "先", second: 100)], userUuid: user)
-        let repository = FootprintRepository(store: store)
+        let local = checkin(name: "已上传")
+        store.mergeRemote([remote(of: local, name: "已上传")], userUuid: user, tripUuid: trip)
+        var changeCount = 0
+        let subscription = store.changes.sink { _ in changeCount += 1 }
 
-        repository.show(userUuid: user, tripUuid: trip)
-
-        XCTAssertEqual(repository.displayPoints.map(\.locationName), ["先", "后"])
+        store.mergeRemote([remote(of: local, name: "已上传")], userUuid: user, tripUuid: trip)
+        XCTAssertEqual(changeCount, 0)
+        store.mergeRemote([remote(of: local, name: "网页端改名")], userUuid: user, tripUuid: trip)
+        XCTAssertEqual(changeCount, 1)
+        subscription.cancel()
     }
 
     private func checkin(name: String = "离线打卡", second: TimeInterval = 1_000) -> TravelFootprint {

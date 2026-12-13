@@ -42,7 +42,7 @@ struct FootprintLine: Identifiable {
 }
 
 /// 线条颜色的含义。切换着色方式时界面会先于线条刷新，因此每条线自带含义，不依赖当前的菜单选项。
-enum FootprintLineColor: Equatable {
+enum FootprintLineColor: Hashable {
     case time(step: Int)
     case speed(FootprintSpeedLevel)
 }

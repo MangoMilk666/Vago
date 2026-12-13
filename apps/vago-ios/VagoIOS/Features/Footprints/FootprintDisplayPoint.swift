@@ -46,11 +46,29 @@ extension FootprintDisplayPoint {
             speedMps: record.speedMps,
             trackingSegmentUuid: record.trackingSegmentUuid,
             recordedAt: record.occurredAt,
-            kind: Self.kind(of: record.footprint.footprintType),
+            kind: Self.kind(of: TravelFootprintType(rawValue: record.footprintType) ?? .automaticGPS),
             locationName: record.locationName,
             note: record.note,
             endedAt: record.endedAt,
             address: record.address
+        )
+    }
+
+    init(footprint: TravelFootprint) {
+        self.init(
+            stableKey: FootprintMergeKey.normalize(footprint.clientEventUuid),
+            tripUuid: footprint.tripUuid,
+            latitude: footprint.latitude,
+            longitude: footprint.longitude,
+            accuracyM: footprint.accuracyM,
+            speedMps: footprint.speedMps,
+            trackingSegmentUuid: footprint.trackingSegmentUuid,
+            recordedAt: footprint.occurredAt,
+            kind: Self.kind(of: footprint.footprintType),
+            locationName: footprint.locationName,
+            note: footprint.note,
+            endedAt: footprint.endedAt,
+            address: footprint.address
         )
     }
 

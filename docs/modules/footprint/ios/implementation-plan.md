@@ -16,9 +16,9 @@
 3. **本机保存与上传：** 上传关闭时，记录和打卡后检查服务端没有新增足迹；打开后全部补传，地图不闪失、不重复。断网时同样可以记录，重启后数据仍在。历史浏览不改变当前 Trip 的写入归属，账号切换不混入前一账号的点。
 4. **持续记录（真机）：** 选择“始终”后锁屏、切换应用、重启手机并解锁，检查足迹是否继续；在系统设置改为“使用 App 期间”或关闭 App 内开关后，确认立即停止。记录一整天的耗电比例。
 5. **行程同步：** 断网创建行程并编辑日程，联网后在网页端核对；网页端修改后回到 App 前台，检查本机内容更新；两边都修改时，检查保留的是较晚的一份。
-6. **性能基线：** 用约 100、1,000、5,000 个点的代表性 Trip 测首屏耗时、缩放帧率和内存，记录设备、系统、网络及测试数据范围。先取得数字，再决定是否缓存完成段、只增量更新活动段、分页或服务端聚合。
+6. **耗时测量：** iOS 在两万个以上定位点的行程上检查首次打开、切换日期、拖动“全部”的流畅度和内存，单元测试中的耗时见[按天查看与“全部”](day-view.md)。Web 用约 100、1,000、5,000 个点测量，再决定是否缓存、分页或由服务端聚合。记录设备、系统、网络及测试数据范围。
 
-自动验证入口：Web `npm run test:footprints`；iOS `VagoIOSTests/` 下的 `FootprintGeometryTests.swift`、`FootprintTrackTests.swift`、`LocalFootprintStoreTests.swift` 与 `LocalTripStoreTests.swift`；后端 `services/vago-ai/tests/` 下的 `test_footprints_service.py` 与 `test_travel_service.py`。测试通过不能替代真机和浏览器视觉验收；执行前检查本机是否具备可用的 iOS Simulator runtime。
+自动验证入口：Web `npm run test:footprints`；iOS `VagoIOSTests/` 下的 `FootprintGeometryTests.swift`、`FootprintTrackTests.swift`、`FootprintDayViewTests.swift`、`LocalFootprintStoreTests.swift` 与 `LocalTripStoreTests.swift`；后端 `services/vago-ai/tests/` 下的 `test_footprints_service.py` 与 `test_travel_service.py`。测试通过不能替代真机和浏览器视觉验收；执行前检查本机是否具备可用的 iOS Simulator runtime。
 
 ## 按证据触发的后续工作
 

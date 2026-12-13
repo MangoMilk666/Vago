@@ -1,461 +1,35 @@
-import CoreLocation
-import MapKit
 import SwiftUI
 
 /// 地图画布只负责渲染个人空间数据；定位和网络请求仍由上层现有能力处理。
 struct TravelMapCanvas: View {
     @Environment(\.appTheme) private var theme
-    // 统一足迹流同时包含自动轨迹与手动打卡；当前定位不必已经保存成足迹。
-    let locations: [FootprintDisplayPoint]
-    let transportLegs: [TransportLeg]
+    @Environment(\.colorScheme) private var colorScheme
+    @AppStorage(FootprintLayerMenu.coloringStorageKey) private var coloring = FootprintLineColoring.time
+    @State private var selectedVisitMarker: FootprintVisitMarker?
+    // 某一天或“全部”的内容，由 FootprintRepository 在后台算好；第一次读取完成前为空。
+    let content: FootprintMapContent?
     let currentLocation: CurrentLocationFix?
     let locateRequestID: Int
     // 采样点只是轨迹的辅助视觉层，可按用户偏好隐藏，但不改变路线与打卡标注。
     let areFootprintSamplesVisible: Bool
+    // 浮层遮住的高度，地图取景时避开。
+    let coveredInsets: UIEdgeInsets
     // Map 只负责将点击事件上抛，详情 sheet 与编辑网络请求仍由记录页协调。
     let onSelectCheckin: (FootprintDisplayPoint) -> Void
-    // MapCameraPosition 是 SwiftUI Map 的可写镜头状态，允许跟随与用户自由浏览共存。
-    @State private var cameraPosition: MapCameraPosition = .automatic
-    @State private var cameraMode: CameraMode = .automatic
-    @State private var hasInitializedCamera = false
-    @State private var routeSegments: [FootprintSegment] = []
-    // 平滑后的路线只随足迹变化；画线内容还会随缩放级别和着色方式变化。
-    @State private var tracks: [FootprintTrack] = []
-    @State private var drawing = FootprintTrackDrawing()
-    @State private var transportRoutes: [TransportRoute] = []
-    @State private var transportStops: [TransportStop] = []
-    @State private var visitMarkers: [FootprintVisitMarker] = []
-    @State private var selectedVisitMarker: FootprintVisitMarker?
-    @State private var selectedStayID: String?
-    // 以 2 的幂表示每个屏幕点对应多少米；同一级内的小幅缩放不必重新抽稀。
-    @State private var zoomLevel = 2
-    @Environment(\.colorScheme) private var colorScheme
-    @AppStorage(FootprintLayerMenu.coloringStorageKey) private var coloring = FootprintLineColoring.time
-    @State private var visibleSampleKeys = Set<String>()
-    @State private var visibleWidthMeters: CLLocationDistance = .infinity
-    // 自动采样点是路线的辅助信息，固定的小圆点避免盖住主线与打卡标记。
-    private let footprintPointDiameter: CGFloat = 7
-
-    private enum CameraMode {
-        case automatic
-        case following
-        case freeBrowsing
-    }
 
     var body: some View {
-        MapReader { proxy in
-            GeometryReader { geometry in
-            // Map 的闭包是 MapContentBuilder，内部声明的 Marker、Annotation、Polyline 会成为地图叠加物。
-            Map(position: $cameraPosition) {
-                transportContent
-                routeContent
-                stayContent
-                visitContent
-                // 原始采样点使用未平滑的坐标，便于和路线对照；它的显示筛选不改变路线。
-                ForEach(routeSegments) { segment in
-                    if areFootprintSamplesVisible {
-                        // MapProxy 投影后的屏幕坐标用于稀疏圆点；线路与用户手动打卡图标保持独立。
-                        ForEach(segment.locations.filter { $0.kind == .automaticGPS && visibleSampleKeys.contains($0.stableKey) }) { location in
-                            // 自动 GPS 采样点仅显示圆点，不在地图上重复绘制文字标签。
-                            Annotation("", coordinate: coordinate(for: location)) {
-                                Circle()
-                                    .fill(theme.route.opacity(0.72))
-                                    .frame(width: footprintPointDiameter, height: footprintPointDiameter)
-                                    .overlay(Circle().stroke(.white.opacity(0.7), lineWidth: 0.75))
-                                    .accessibilityLabel("自动 GPS 采样点")
-                            }
-                        }
-                    }
-                }
-                // 手动打卡来自同一足迹流，但始终使用独立 Annotation，不受自动采样点显示开关影响。
-                ForEach(locations.filter { $0.kind == .manualCheckin }) { checkin in
-                    Annotation(checkin.locationName ?? "打卡", coordinate: coordinate(for: checkin)) {
-                        Button {
-                            onSelectCheckin(checkin)
-                        } label: {
-                            Image(systemName: "mappin.circle.fill")
-                                .font(.title2)
-                                // 打卡与轨迹保持不同颜色，主题切换时仍能区分两类位置。
-                                .foregroundStyle(theme.checkin)
-                                .shadow(radius: 2)
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("查看打卡：\(checkin.locationName ?? "未命名地点")")
-                    }
-                }
-                if let currentLocation {
-                    Annotation("当前位置", coordinate: currentLocation.coordinate) {
-                        Image(systemName: "location.north.fill")
-                            .font(.system(size: 24, weight: .bold))
-                            .foregroundStyle(theme.accent)
-                            .rotationEffect(.degrees(currentLocation.headingDegrees ?? 0))
-                            .padding(5)
-                            .background(.white.opacity(0.92), in: Circle())
-                            .shadow(color: .black.opacity(0.2), radius: 3, y: 1)
-                    }
-                }
-            }
-            // 降低底图饱和度并隐藏商户图标，让足迹成为画面主体。
-            .mapStyle(.standard(elevation: .flat, emphasis: .muted, pointsOfInterest: .excludingAll))
-            .mapControls {
-                MapCompass()
-                MapScaleView()
-            }
-            // 镜头停稳后再按投影距离筛点，避免每帧地图手势都扫描大量历史点。
-            .onMapCameraChange(frequency: .onEnd) { context in
-                visibleWidthMeters = context.rect.size.width
-                    * MKMetersPerMapPointAtLatitude(context.region.center.latitude)
-                updateZoomLevel(mapWidth: geometry.size.width)
-                refreshVisibleSampleKeys(using: proxy, mapSize: geometry.size)
-            }
-            .sheet(item: $selectedVisitMarker) { FootprintVisitSheet(marker: $0) }
-            .onChange(of: coloring) { _, _ in redrawRoutes() }
-            .onAppear {
-                rebuildRoutes()
-                refreshVisibleSampleKeys(using: proxy, mapSize: geometry.size)
-                if locateRequestID > 0 {
-                    cameraMode = .following
-                    moveCameraToCurrentLocation()
-                }
-                initializeCameraIfNeeded()
-            }
-            .onChange(of: contentSignature) { _, _ in
-                rebuildRoutes()
-                refreshVisibleSampleKeys(using: proxy, mapSize: geometry.size)
-                initializeCameraIfNeeded()
-            }
-            .onChange(of: areFootprintSamplesVisible) { _, _ in
-                refreshVisibleSampleKeys(using: proxy, mapSize: geometry.size)
-            }
-            .onChange(of: locateRequestID) { _, _ in
-                cameraMode = .following
-                moveCameraToCurrentLocation()
-            }
-            .onChange(of: currentLocation?.recordedAt) { _, _ in
-                if cameraMode == .following {
-                    moveCameraToCurrentLocation()
-                }
-            }
-            .onChange(of: cameraPosition) { _, newPosition in
-                if newPosition.positionedByUser {
-                    cameraMode = .freeBrowsing
-                }
-            }
-            }
-        }
-    }
-
-    private func coordinate(for location: FootprintDisplayPoint) -> CLLocationCoordinate2D {
-        // MapKit 使用 CLLocationCoordinate2D；领域模型保留 Double 便于 JSON 解码与服务端契约对齐。
-        CLLocationCoordinate2D(latitude: location.latitude, longitude: location.longitude)
-    }
-
-    private var contentSignature: Int {
-        // 同一事件从本地交给服务端后，若权威坐标或段标识变化，也要重建显示路线。
-        var hasher = Hasher()
-        for location in locations {
-            hasher.combine(location.stableKey)
-            hasher.combine(location.latitude)
-            hasher.combine(location.longitude)
-            hasher.combine(location.recordedAt)
-            hasher.combine(location.trackingSegmentUuid)
-            hasher.combine(location.accuracyM)
-            hasher.combine(location.speedMps)
-            hasher.combine(location.endedAt)
-        }
-        for leg in transportLegs {
-            hasher.combine(leg.uuid)
-            hasher.combine(leg.mode)
-            hasher.combine(leg.departurePlace)
-            hasher.combine(leg.departureLatitude)
-            hasher.combine(leg.departureLongitude)
-            hasher.combine(leg.departureAt)
-            hasher.combine(leg.arrivalPlace)
-            hasher.combine(leg.arrivalLatitude)
-            hasher.combine(leg.arrivalLongitude)
-            hasher.combine(leg.arrivalAt)
-        }
-        return hasher.finalize()
-    }
-
-    private func rebuildRoutes() {
-        // 将纯计算结果缓存为 State，Map camera 的细小变化不会重复处理整段轨迹。
-        let visits = locations.filter { $0.kind == .visit }
-        let transport = TransportRouteBuilder.build(locations: locations, legs: transportLegs)
-        transportRoutes = transport.routes
-        transportStops = TransportRouteBuilder.stops(for: transportLegs)
-        visitMarkers = FootprintVisitMarker.markers(for: visits)
-        routeSegments = FootprintRouteBuilder.segments(from: transport.routeLocations)
-            .filter { !FootprintRouteBuilder.isSingleFastPoint($0) }
-        tracks = routeSegments.map { segment in
-            var track = FootprintTrackBuilder.track(from: segment)
-            track.stays.removeAll { stay in visits.contains { FootprintVisitMarker.isSameStay(stay, $0) } }
-            return track
-        }
-        redrawRoutes()
-    }
-
-    private func redrawRoutes() {
-        drawing = FootprintTrackDrawing(tracks: tracks, metersPerPoint: pow(2, Double(zoomLevel)), coloring: coloring)
-    }
-
-    private func updateZoomLevel(mapWidth: CGFloat) {
-        // 如果地图尚未完成布局，宽度为 0，此时无法计算缩放级别。
-        guard mapWidth > 0, visibleWidthMeters.isFinite, visibleWidthMeters > 0 else { return }
-        let level = Int(log2(visibleWidthMeters / mapWidth).rounded())
-        guard level != zoomLevel else { return }
-        zoomLevel = level
-        redrawRoutes()
-    }
-
-    // MARK: - 路线与停留
-
-    private enum ZoomTier {
-        case street
-        case city
-        case overview
-    }
-
-    private var zoomTier: ZoomTier {
-        switch visibleWidthMeters {
-        case ...2_500: .street
-        case ...25_000: .city
-        default: .overview
-        }
-    }
-
-    private var lineWidth: CGFloat {
-        switch zoomTier {
-        case .street: 4
-        case .city: 3
-        case .overview: 2
-        }
-    }
-
-    private var lineStyle: StrokeStyle {
-        // 远景线条半透明，圆头会在分色处重叠出深色点，因此改用平头。
-        StrokeStyle(lineWidth: lineWidth, lineCap: zoomTier == .overview ? .butt : .round, lineJoin: .round)
-    }
-
-    private func color(for line: FootprintColoredLine) -> Color {
-        switch line.color {
-        case .time(let step):
-            theme.routeColor(step: step, of: FootprintTrackDrawing.timeColorCount, for: colorScheme)
-        case .speed(let level):
-            level.color
-        }
-    }
-
-    /// 停留点、虚线等没有先后含义的元素使用最醒目的一档颜色。
-    private var emphasizedRouteColor: Color {
-        theme.routeColor(step: 1, of: 2, for: colorScheme)
-    }
-
-    @MapContentBuilder
-    private var routeContent: some MapContent {
-        // 先画完全部描边再画主线，避免后一段的描边盖住前一段的路线。
-        if zoomTier != .overview {
-            ForEach(drawing.outlines) { line in
-                MapPolyline(coordinates: line.coordinates)
-                    .stroke(
-                        theme.routeOutline(for: colorScheme),
-                        style: StrokeStyle(lineWidth: lineWidth + 2.5, lineCap: .round, lineJoin: .round)
-                    )
-            }
-        }
-        // 虚线表示中间没有定位记录，直线只是推断的连接。
-        ForEach(drawing.inferredLines) { line in
-            MapPolyline(coordinates: line.coordinates)
-                .stroke(
-                    emphasizedRouteColor.opacity(0.6),
-                    style: StrokeStyle(lineWidth: 2, lineCap: .round, dash: [2, 6])
-                )
-        }
-        ForEach(drawing.lines) { line in
-            MapPolyline(coordinates: line.coordinates)
-                .stroke(color(for: line).opacity(zoomTier == .overview ? 0.7 : 1), style: lineStyle)
-        }
-    }
-
-    @MapContentBuilder
-    private var stayContent: some MapContent {
-        ForEach(drawing.isolatedPoints) { point in
-            Annotation("", coordinate: point.coordinates[0]) {
-                Circle()
-                    .fill(emphasizedRouteColor)
-                    .frame(width: 6, height: 6)
-                    .accessibilityLabel("单个足迹点")
-            }
-        }
-        ForEach(drawing.stayMarkers) { marker in
-            Annotation("", coordinate: marker.coordinate) {
-                FootprintStayDot(
-                    marker: marker,
-                    color: emphasizedRouteColor,
-                    outline: theme.routeOutline(for: colorScheme),
-                    isSelected: selectedStayID == marker.id
-                ) {
-                    selectedStayID = selectedStayID == marker.id ? nil : marker.id
-                }
-            }
-        }
-    }
-
-    @MapContentBuilder
-    private var transportContent: some MapContent {
-        ForEach(transportRoutes) { route in
-            // 飞行按地球表面最短路线画成弧线。
-            ForEach(route.inferredLines) { line in
-                MapPolyline(coordinates: line.coordinates, contourStyle: route.mode == .flight ? .geodesic : .straight)
-                    .stroke(
-                        emphasizedRouteColor.opacity(0.55),
-                        style: StrokeStyle(lineWidth: 2, lineCap: .round, dash: [8, 6])
-                    )
-            }
-            ForEach(route.measuredLines) { line in
-                MapPolyline(coordinates: line.coordinates)
-                    .stroke(emphasizedRouteColor.opacity(0.7), style: StrokeStyle(lineWidth: 2.5, lineJoin: .round))
-            }
-        }
-        ForEach(transportStops) { stop in
-            Annotation(stop.name, coordinate: stop.coordinate) {
-                Image(systemName: stop.mode.symbol)
-                    .font(.caption)
-                    .foregroundStyle(.white)
-                    .padding(5)
-                    .background(emphasizedRouteColor, in: Circle())
-                    .accessibilityLabel("\(stop.mode.title)：\(stop.name)")
-            }
-        }
-    }
-
-    @MapContentBuilder
-    private var visitContent: some MapContent {
-        ForEach(visitMarkers) { marker in
-            Annotation(marker.name, coordinate: marker.coordinate) {
-                Button { selectedVisitMarker = marker } label: {
-                    Image(systemName: "building.2.crop.circle.fill")
-                        .font(.title3)
-                        .foregroundStyle(.white, emphasizedRouteColor)
-                        .shadow(radius: 1)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("查看到访：\(marker.name)")
-            }
-        }
-    }
-
-    private func refreshVisibleSampleKeys(using proxy: MapProxy, mapSize: CGSize) {
-        guard areFootprintSamplesVisible else {
-            visibleSampleKeys = []
-            return
-        }
-        visibleSampleKeys = FootprintPointSelector.visibleAutomaticKeys(
-            in: routeSegments,
-            manualCheckins: locations.filter { $0.kind != .automaticGPS },
-            visibleWidthMeters: visibleWidthMeters,
-            project: { proxy.convert($0, to: .local) },
-            visibleRect: CGRect(origin: .zero, size: mapSize).insetBy(dx: -20, dy: -20)
+        FootprintMapView(
+            content: content,
+            currentLocation: currentLocation,
+            locateRequestID: locateRequestID,
+            areSamplesVisible: areFootprintSamplesVisible,
+            coloring: coloring,
+            style: FootprintMapStyle(theme: theme, colorScheme: colorScheme),
+            coveredInsets: coveredInsets,
+            onSelectCheckin: onSelectCheckin,
+            onSelectVisits: { selectedVisitMarker = $0 }
         )
-    }
-
-    private func initializeCameraIfNeeded() {
-        guard !hasInitializedCamera else { return }
-        // 分支条件：尚无任何远端资料时保持自动区域，待第一批数据回来再适配真实范围。
-        guard !viewportLocations.isEmpty || currentLocation != nil else { return }
-        hasInitializedCamera = true
-        cameraPosition = .region(fittedRegion)
-    }
-
-    private func moveCameraToCurrentLocation() {
-        guard let currentLocation else { return }
-        cameraPosition = .region(
-            MKCoordinateRegion(center: currentLocation.coordinate, latitudinalMeters: 900, longitudinalMeters: 900)
-        )
-    }
-
-    private var fittedRegion: MKCoordinateRegion {
-        var coordinates = viewportLocations.map(coordinate(for:))
-        if let currentLocation { coordinates.append(currentLocation.coordinate) }
-        guard let first = coordinates.first else {
-            return MKCoordinateRegion(
-                center: CLLocationCoordinate2D(latitude: 1.3521, longitude: 103.8198),
-                latitudinalMeters: 1_000,
-                longitudinalMeters: 1_000
-            )
-        }
-        let latitudes = coordinates.map(\.latitude)
-        let longitudes = coordinates.map(\.longitude)
-        let latitudeDelta = max((latitudes.max() ?? first.latitude) - (latitudes.min() ?? first.latitude), 0.008)
-        let longitudeDelta = max((longitudes.max() ?? first.longitude) - (longitudes.min() ?? first.longitude), 0.008)
-        // 对真实范围增加留白，单点至少展示约 900 米区域，避免首屏缩放过近。
-        return MKCoordinateRegion(
-            center: CLLocationCoordinate2D(
-                latitude: ((latitudes.max() ?? first.latitude) + (latitudes.min() ?? first.latitude)) / 2,
-                longitude: ((longitudes.max() ?? first.longitude) + (longitudes.min() ?? first.longitude)) / 2
-            ),
-            span: MKCoordinateSpan(latitudeDelta: latitudeDelta * 1.35, longitudeDelta: longitudeDelta * 1.35)
-        )
-    }
-
-    private var viewportLocations: [FootprintDisplayPoint] {
-        FootprintRouteBuilder.viewportLocations(
-            from: routeSegments,
-            // 取景包含打卡和到访，不包含飞行和火车，否则国际航班会把城市地图缩得过小。
-            manualCheckins: locations.filter { $0.kind != .automaticGPS }
-        )
-    }
-}
-
-/// 停留圆点：停得越久圆点越大，点击后显示到达和离开时间。
-private struct FootprintStayDot: View {
-    let marker: FootprintStayMarker
-    let color: Color
-    let outline: Color
-    let isSelected: Bool
-    let onTap: () -> Void
-
-    var body: some View {
-        Button(action: onTap) {
-            Circle()
-                .fill(color)
-                .overlay(Circle().stroke(outline, lineWidth: 2))
-                .frame(width: diameter, height: diameter)
-                // 圆点很小，扩大可点击范围。
-                .frame(width: 32, height: 32)
-                .contentShape(Circle())
-        }
-        .buttonStyle(.plain)
-        // 说明文字放在 overlay 中，展开时不会推动圆点偏离停留位置。
-        .overlay(alignment: .bottom) {
-            if isSelected {
-                Text(description)
-                    .font(.caption)
-                    .multilineTextAlignment(.center)
-                    .fixedSize()
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 6)
-                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10))
-                    .offset(y: -30)
-            }
-        }
-        .accessibilityLabel("停留：\(description)")
-    }
-
-    private var diameter: CGFloat {
-        // 4 分钟为 8 pt，停留时长每翻一倍增加 1.2 pt，最大 16 pt。
-        let doublings = log2(max(1, marker.totalDuration / FootprintTrackBuilder.minimumStayDuration))
-        return min(16, 8 + 1.2 * doublings)
-    }
-
-    private var description: String {
-        let duration = Duration.seconds(marker.totalDuration)
-            .formatted(.units(allowed: [.days, .hours, .minutes], width: .abbreviated))
-        guard marker.stays.count == 1, let stay = marker.stays.first else {
-            return "停留 \(marker.stays.count) 次，共 \(duration)"
-        }
-        let interval = (stay.arrivedAt..<stay.departedAt).formatted(date: .abbreviated, time: .shortened)
-        return "\(interval)\n停留 \(duration)"
+        .sheet(item: $selectedVisitMarker) { FootprintVisitSheet(marker: $0) }
     }
 }
 
@@ -463,6 +37,8 @@ private struct FootprintStayDot: View {
 struct TravelMapControls: View {
     // 控制层只接收值和闭包，不直接持有 APIClient 或 Store，保持 UI 可复用、容易预览与测试。
     let trip: Trip
+    // 日期控件需要读取和修改所选日期。
+    let footprintRepository: FootprintRepository
     let recordingMode: FootprintRecordingMode
     let isTracking: Bool
     let isRefreshing: Bool
@@ -534,6 +110,7 @@ struct TravelMapControls: View {
 
                     FootprintLayerMenu(
                         areFootprintSamplesVisible: areFootprintSamplesVisible,
+                        isShowingAll: footprintRepository.selection == .all,
                         onToggleFootprintSamples: onToggleFootprintSamples
                     )
                     .mapOverlaySurface()
@@ -588,6 +165,8 @@ struct TravelMapControls: View {
                 if let locationError {
                     Text(locationError).mapStatusPill(tint: .red)
                 }
+                FootprintDayStatus(repository: footprintRepository)
+                FootprintDateBar(repository: footprintRepository, showsToday: true)
                 HStack(spacing: 10) {
                     Button(action: onLocate) {
                         Image(systemName: "location.circle")
@@ -644,6 +223,19 @@ struct TravelMapControls: View {
         switch recordingMode {
         case .continuous: "location.fill"
         case .manual: isTracking ? "record.circle.fill" : "record.circle"
+        }
+    }
+}
+
+/// 日期控件上方的提示：读取失败，或所选日期没有足迹。
+struct FootprintDayStatus: View {
+    @ObservedObject var repository: FootprintRepository
+
+    var body: some View {
+        if let error = repository.errorMessage {
+            Text(error).mapStatusPill(tint: .red)
+        } else if let text = repository.emptyDescription {
+            Text(text).mapStatusPill(tint: .secondary)
         }
     }
 }

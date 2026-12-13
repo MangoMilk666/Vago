@@ -44,6 +44,18 @@ enum CalendarDay {
 
     static func next(_ day: Date) -> Date { utcCalendar.date(byAdding: .day, value: 1, to: day)! }
 
+    static func previous(_ day: Date) -> Date { utcCalendar.date(byAdding: .day, value: -1, to: day)! }
+
+    /// 某个日期在指定时区从 0 点到次日 0 点的时间范围，不含次日 0 点。
+    static func interval(of day: Date, in timeZone: TimeZone) -> Range<Date> {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = timeZone
+        func start(of day: Date) -> Date {
+            calendar.date(from: utcCalendar.dateComponents([.year, .month, .day], from: day))!
+        }
+        return start(of: day)..<start(of: next(day))
+    }
+
     static func displayText(_ day: Date) -> String {
         day.formatted(Date.FormatStyle(date: .abbreviated, time: .omitted, timeZone: .gmt))
     }

@@ -6,6 +6,8 @@ struct FootprintLayerMenu: View {
     static let coloringStorageKey = "vago.footprint.line-coloring"
 
     let areFootprintSamplesVisible: Bool
+    // “全部”只显示位置，没有路线，所以两个选项都不可用。
+    let isShowingAll: Bool
     let onToggleFootprintSamples: () -> Void
     @AppStorage(Self.coloringStorageKey) private var coloring = FootprintLineColoring.time
 
@@ -14,7 +16,8 @@ struct FootprintLayerMenu: View {
             Picker("路线颜色", selection: $coloring) {
                 ForEach(FootprintLineColoring.allCases) { Text($0.title).tag($0) }
             }
-            if coloring == .speed {
+            .disabled(isShowingAll)
+            if coloring == .speed, !isShowingAll {
                 Section("颜色含义（按速度推断）") {
                     ForEach(FootprintSpeedLevel.allCases, id: \.self) { level in
                         Text("\(level.colorName)：\(level.title)")
@@ -25,6 +28,7 @@ struct FootprintLayerMenu: View {
                 get: { areFootprintSamplesVisible },
                 set: { _ in onToggleFootprintSamples() }
             ))
+            .disabled(isShowingAll)
         } label: {
             Image(systemName: "square.3.layers.3d")
         }
