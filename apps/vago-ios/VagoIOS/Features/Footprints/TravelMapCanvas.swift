@@ -129,30 +129,30 @@ struct TravelMapControls: View {
                 }
             }
 
-            // 放在第二行，避免挤压左侧的行程名称。
-            Button("交通路线", systemImage: "airplane", action: onShowTransport)
-                .labelStyle(.iconOnly)
-                .mapOverlaySurface()
-                .accessibilityHint("在地球上查看全部飞行记录")
-                .frame(maxWidth: .infinity, alignment: .trailing)
-
-            if isConnectionStatusExpanded {
-                VStack(alignment: .leading, spacing: 4) {
-                    Label(connectionStatus.title, systemImage: connectionStatus.symbol)
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(connectionStatus.tint)
-                    Text(connectionStatus.detail).font(.caption)
-                    Text(storageDescription).font(.caption)
-                    if let syncError {
-                        Text("同步未完成：\(syncError)")
-                            .font(.caption)
-                            .lineLimit(2)
+            // 放在第二行，避免挤压左侧的行程名称；联网状态面板与飞机按钮同一行，紧接在网络图标下方。
+            HStack(alignment: .top, spacing: 8) {
+                if isConnectionStatusExpanded {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Label(connectionStatus.title, systemImage: connectionStatus.symbol)
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(connectionStatus.tint)
+                        Text(connectionStatus.detail).font(.caption)
+                        Text(storageDescription).font(.caption)
+                        if let syncError {
+                            Text("同步未完成：\(syncError)")
+                                .font(.caption)
+                                .lineLimit(2)
+                        }
                     }
+                    .frame(maxWidth: 240, alignment: .leading)
+                    .mapOverlaySurface()
                 }
-                .frame(maxWidth: 240, alignment: .leading)
-                .mapOverlaySurface()
-                .frame(maxWidth: .infinity, alignment: .trailing)
+                Button("交通路线", systemImage: "airplane", action: onShowTransport)
+                    .labelStyle(.iconOnly)
+                    .mapOverlaySurface()
+                    .accessibilityHint("在地球上查看全部飞行记录")
             }
+            .frame(maxWidth: .infinity, alignment: .trailing)
 
             Spacer()
 
