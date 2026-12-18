@@ -36,22 +36,25 @@ struct GlobePalette: Equatable {
         surfaceBrightness: 0
     )
 
-    /// 鲜艳的淡蓝海洋、米白陆地和近黑色航线。
+    /// 明亮的天蓝海洋、浅薄荷绿陆地和近黑色航线，参考 Dots of Life 日间模式的地球配色。
     static let day = GlobePalette(
-        ocean: UIColor(red: 0.38, green: 0.74, blue: 0.96, alpha: 1),
-        land: UIColor(red: 0.95, green: 0.94, blue: 0.88, alpha: 1),
+        ocean: dayOcean,
+        land: UIColor(red: 0.87, green: 0.94, blue: 0.83, alpha: 1),
         // 地球画面的背景透明，半透明的内容会与浅色页面叠加后发白，所以日间不用光晕和半透明航线。
         glow: nil,
         route: Color(red: 0.07, green: 0.08, blue: 0.13),
-        fadedRouteBase: UIColor(red: 0.38, green: 0.74, blue: 0.96, alpha: 1),
-        // 在黑色航线、蓝色海洋和米白陆地上都清楚。
+        fadedRouteBase: dayOcean,
+        // 在黑色航线、天蓝海洋和浅绿陆地上都清楚。
         movingDot: UIColor(red: 1.00, green: 0.42, blue: 0.10, alpha: 1),
         label: UIColor(red: 0.07, green: 0.08, blue: 0.13, alpha: 1),
         labelShadow: UIColor.white.withAlphaComponent(0.8),
-        lightIntensity: 1_600,
+        // 光照比夜间弱、表面自身更亮，明暗过渡柔和，接近平涂的浅色效果。
+        lightIntensity: 1_400,
         ambientExponent: -0.7,
-        surfaceBrightness: 0.4
+        surfaceBrightness: 0.5
     )
+
+    private static let dayOcean = UIColor(red: 0.50, green: 0.82, blue: 0.97, alpha: 1)
 
     static func palette(for scheme: ColorScheme) -> GlobePalette { scheme == .dark ? .night : .day }
 }
