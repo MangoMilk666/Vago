@@ -171,8 +171,8 @@ final class FootprintStatisticsTests: XCTestCase {
         XCTAssertEqual(report.years, [.year(day("2026-01-01"))])
         XCTAssertEqual(report.months, [.month(day("2026-01-01"))])
         let statistics = FootprintStatistics(report: report, range: .year(day("2026-01-01")))
-        let expected = FlightSummary(legs: legs, year: 2026, now: now).statistics
-        XCTAssertEqual(statistics.distance.flight, expected.distanceKilometers, accuracy: 1e-9)
+        let expected = TransportSummary(legs: legs, mode: .flight, year: 2026, now: now).statistics
+        XCTAssertEqual(statistics.distance.flight, try XCTUnwrap(expected.distanceKilometers), accuracy: 1e-9)
         XCTAssertGreaterThan(statistics.distance.flight, 2_900)
         XCTAssertEqual(statistics.missingDistanceCount, expected.missingDistanceCount)
         XCTAssertEqual(statistics.dayCount, 0)

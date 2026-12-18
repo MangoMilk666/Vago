@@ -3,7 +3,7 @@ import SwiftUI
 import UIKit
 import simd
 
-/// 地球画面：RealityKit 绘制球体、航线和机场，机场文字是叠加在上面的普通标签。
+/// 地球画面：RealityKit 绘制球体、路线和机场或车站，它们的文字是叠加在上面的普通标签。
 /// 内容和视角都没有变化时，不做任何更新。
 final class GlobeSceneView: UIView {
     var onTap: (GlobeHit?) -> Void = { _ in }
@@ -11,6 +11,13 @@ final class GlobeSceneView: UIView {
     var content = GlobeContent() {
         didSet {
             if content.palette != oldValue.palette { applyPalette() }
+            if content.zoom != camera.zoom {
+                // 换到不同缩放范围的页面时，按新范围限制当前高度。
+                transition = nil
+                camera = GlobeCamera(
+                    latitude: camera.latitude, longitude: camera.longitude, altitude: camera.altitude, zoom: content.zoom
+                )
+            }
             if content != oldValue { contentChanged() }
         }
     }
@@ -35,7 +42,7 @@ final class GlobeSceneView: UIView {
     private let land = GlobeModels.land()
     private let glow = GlobeModels.glow()
     private let routeRoot = Entity()
-    private let airportRoot = Entity()
+    private let stopRoot = Entity()
     private let placeRoot = Entity()
     // 已经生成过的圆点，再次缩放到同一级时直接使用。
     private var placeModels: [RouteLevel: ModelEntity] = [:]
@@ -71,7 +78,7 @@ final class GlobeSceneView: UIView {
 
         let anchor = AnchorEntity(world: .zero)
         movingDot.isEnabled = false
-        for entity in [ocean, land, glow, light, cameraEntity, routeRoot, airportRoot, placeRoot, movingDot] {
+        for entity in [ocean, land, glow, light, cameraEntity, routeRoot, stopRoot, placeRoot, movingDot] {
             anchor.addChild(entity)
         }
         arView.scene.addAnchor(anchor)
@@ -123,9 +130,9 @@ final class GlobeSceneView: UIView {
         guard command.id != lastCommandID else { return }
         lastCommandID = command.id
         let target: GlobeCamera? = switch command.action {
-        case let .fit(points): GlobeCamera.fitting(points)
+        case let .fit(points): GlobeCamera.fitting(points, zoom: content.zoom)
         case let .zoom(scale): (transition?.to ?? camera).zoomed(by: scale)
-        case let .longitude(longitude): GlobeCamera(latitude: 20, longitude: longitude)
+        case let .longitude(longitude): GlobeCamera(latitude: 20, longitude: longitude, zoom: content.zoom)
         }
         if let target { move(to: target, isAnimated: command.isAnimated) }
     }
@@ -167,13 +174,13 @@ final class GlobeSceneView: UIView {
         glow.scale = SIMD3(repeating: Float(camera.distance / (camera.distance * camera.distance - 1).squareRoot()))
 
         let unit = camera.lengthPerPoint(in: viewport)
-        for airport in airportRoot.children { airport.scale = SIMD3(repeating: Float(unit)) }
+        for stop in stopRoot.children { stop.scale = SIMD3(repeating: Float(unit)) }
         movingDot.scale = SIMD3(repeating: Float(unit))
         if RouteLevel(camera: camera, unit: unit) != routeLevel { rebuildRoutes() }
         layoutLabels()
     }
 
-    // MARK: - 航线和机场
+    // MARK: - 路线和机场、车站
 
     /// 高度和线宽每变化 √2 倍才进入下一级，同一级内的小幅缩放不重新生成航线。
     private struct RouteLevel: Hashable {
@@ -191,7 +198,7 @@ final class GlobeSceneView: UIView {
     }
 
     private func contentChanged() {
-        rebuildAirports()
+        rebuildStops()
         placeModels = [:]
         // 视角可能还没有确定，此时由 cameraChanged 生成。
         routeLevel = nil
@@ -199,8 +206,9 @@ final class GlobeSceneView: UIView {
         movingDot.isEnabled = false
         cameraChanged()
         updateDisplayLink()
+        let (route, stop) = content.mode == .flight ? ("航线", "机场") : ("路线", "车站")
         accessibilityLabel = content.places.map { "地球，到过 \($0.count) 个位置" }
-            ?? "地球，\(content.routes.count) 条航线，\(content.airports.count) 个机场"
+            ?? "地球，\(content.routes.count) 条\(route)，\(content.stops.count) 个\(stop)"
     }
 
     /// 显示当前缩放级别的圆点，直径在屏幕上约为 4 pt。
@@ -240,22 +248,22 @@ final class GlobeSceneView: UIView {
         updateMovingDot()
     }
 
-    private func rebuildAirports() {
-        airportRoot.children.removeAll()
-        let codes = Set(content.airports.map(\.code))
-        for (code, label) in labels where !codes.contains(code) {
+    private func rebuildStops() {
+        stopRoot.children.removeAll()
+        let names = Set(content.stops.map(\.name))
+        for (name, label) in labels where !names.contains(name) {
             label.removeFromSuperview()
-            labels[code] = nil
+            labels[name] = nil
         }
-        for airport in content.airports {
-            airportRoot.addChild(GlobeModels.airport(direction: airport.direction, color: UIColor(content.accent)))
-            if labels[airport.code] == nil { labels[airport.code] = makeLabel(airport.code) }
+        for stop in content.stops {
+            stopRoot.addChild(GlobeModels.stop(direction: stop.direction, color: UIColor(content.accent)))
+            if labels[stop.name] == nil { labels[stop.name] = makeLabel() }
+            labels[stop.name]!.text = stop.label
         }
     }
 
-    private func makeLabel(_ code: String) -> UILabel {
+    private func makeLabel() -> UILabel {
         let label = UILabel()
-        label.text = code
         label.font = UIFontMetrics(forTextStyle: .caption1)
             .scaledFont(for: .monospacedSystemFont(ofSize: 12, weight: .semibold), maximumPointSize: 24)
         label.adjustsFontForContentSizeCategory = true
@@ -265,14 +273,14 @@ final class GlobeSceneView: UIView {
         return label
     }
 
-    /// 文字放在机场右侧，重叠时只保留更重要的：先是选中航线的机场，再是航班较多的机场。
+    /// 文字放在机场或车站右侧，重叠时只保留更重要的：先是选中路线的两端，再是次数较多的。
     private func layoutLabels() {
-        let selected = content.airports.filter { content.highlightedCodes.contains($0.code) }
-        let others = content.airports.filter { !content.highlightedCodes.contains($0.code) }
+        let selected = content.stops.filter { content.highlightedStopNames.contains($0.name) }
+        let others = content.stops.filter { !content.highlightedStopNames.contains($0.name) }
         var occupied: [CGRect] = []
-        for airport in selected + others {
-            guard let label = labels[airport.code] else { continue }
-            guard let point = camera.project(airport.direction * GlobeArc.groundRadius, in: viewport) else {
+        for stop in selected + others {
+            guard let label = labels[stop.name] else { continue }
+            guard let point = camera.project(stop.direction * GlobeArc.groundRadius, in: viewport) else {
                 label.isHidden = true
                 continue
             }

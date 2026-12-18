@@ -1,7 +1,7 @@
 import Foundation
 import simd
 
-/// 两个机场之间沿地球表面最短路线升起的弧线。
+/// 两地之间沿地球表面最短路线的线。航线从地面升起成弧线，火车路线贴着地面。
 struct GlobeArc: Equatable {
     static let groundRadius = 1.0015
 
@@ -9,19 +9,22 @@ struct GlobeArc: Equatable {
     let end: SIMD3<Double>
     // 两端与球心连线的夹角，单位为弧度。
     let angle: Double
+    // 为 true 时整条线贴着地面，不升起。
+    let isGrounded: Bool
 
     /// 两端相同或几乎在地球正对面时，路线方向不确定，返回 nil。
-    init?(from start: SIMD3<Double>, to end: SIMD3<Double>) {
+    init?(from start: SIMD3<Double>, to end: SIMD3<Double>, isGrounded: Bool = false) {
         let angle = GlobePosition.angle(start, end)
         guard angle > 0.0001, angle < 179.5 * .pi / 180 else { return nil }
         self.start = start
         self.end = end
         self.angle = angle
+        self.isGrounded = isGrounded
     }
 
     /// 弧线最高点离地面的高度。放大后降低，保证相机始终在弧线上方。
     func peakHeight(cameraAltitude: Double) -> Double {
-        min(0.35 * angle, 0.45, 0.4 * cameraAltitude)
+        isGrounded ? 0 : min(0.35 * angle, 0.45, 0.4 * cameraAltitude)
     }
 
     /// 定位到这条航线时需要看见的位置，按完整高度计算。

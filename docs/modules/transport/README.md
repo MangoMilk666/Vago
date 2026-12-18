@@ -1,6 +1,6 @@
 # iOS 交通路线界面设计
 
-**状态：“飞行”子页面已实现（2026-12-12）；“统计”子页面已实现（2026-12-13），真机画面待检查，见[足迹统计页面设计](statistics.md)；“火车”子页面已完成设计、尚未实现，见[“火车”子页面设计](trains.md)；“地点”尚未开放。** 本文以下内容描述“飞行”子页面和共用的地球组件。“飞行”已通过单元测试和 iPhone 17 Pro 模拟器检查；真机帧率、打开时间和旁白朗读尚未检查，见第 6 节。交通行程的数据表、接口、同步、导入导出和编辑表单已经存在，见[数据导入与导出设计](../data-transfer/README.md)。
+**状态：“飞行”子页面已实现（2026-12-12）；“统计”子页面已实现（2026-12-13），真机画面待检查，见[足迹统计页面设计](statistics.md)；“火车”子页面已实现（2026-12-17），已通过编译，单元测试和真机画面待检查，见[“火车”子页面设计](trains.md)；“地点”尚未开放。** 本文以下内容描述“飞行”子页面和共用的地球组件。“飞行”已通过单元测试和 iPhone 17 Pro 模拟器检查；真机帧率、打开时间和旁白朗读尚未检查，见第 6 节。交通行程的数据表、接口、同步、导入导出和编辑表单已经存在，见[数据导入与导出设计](../data-transfer/README.md)。
 
 参考 Dots of Life 的 My Flights 页面：立体地球、按年份筛选、统计卡片和机票列表。
 
@@ -11,7 +11,7 @@
 | 从“记录”页进入的独立全屏界面，底部有四个子页面 | 实现 |
 | “飞行”子页面：地球、航线、统计、机票、增删改 | 实现 |
 | “统计”子页面 | 实现，见[足迹统计页面设计](statistics.md) |
-| “火车”子页面 | 已设计，尚未实现，见[“火车”子页面设计](trains.md) |
+| “火车”子页面 | 已实现，见[“火车”子页面设计](trains.md) |
 | “地点”子页面 | 只有入口和“尚未开放”说明，内容规划见 2.3 |
 | 航班动态、实际飞行航迹、登机口和航站楼 | 不包含，现有数据中没有这些内容 |
 
@@ -32,7 +32,7 @@
 | 地点 | `mappin.and.ellipse` | 尚未开放 |
 | 统计 | `chart.bar` | 完整实现 |
 | 飞行 | `airplane` | 完整实现 |
-| 火车 | `tram.fill` | 目前显示“尚未开放”，并说明火车记录可在行程详情的“交通”中查看和编辑；设计见[“火车”子页面设计](trains.md) |
+| 火车 | `tram.fill` | 乘车路线、统计和车票，见[“火车”子页面设计](trains.md) |
 
 界面的深浅跟随“我的”页面选择的跟随系统、日间或夜间模式；按钮、机票色带和夜间的航线使用用户所选主题的颜色（`AppTheme`）：
 
@@ -204,7 +204,7 @@ flowchart TB
 | --- | --- | --- |
 | 初始高度 | 2.6 | 球体约占较短一边的 80%，没有航线时使用 |
 | 最大高度 | 3.5 | 可以看到完整地球和周围空间 |
-| 最小高度 | 0.08，约 510 km | 较短一边约覆盖 370 km，可以看清短途航线 |
+| 最小高度 | 0.08，约 510 km | 较短一边约覆盖 370 km，可以看清短途航线；“火车”子页面为 0.02 |
 | 纬度范围 | −85 到 85 度 | 避免在两极翻转 |
 
 首次打开时对准最近一段已出发的航线；没有航班时，对准当前时区对应的经度，不请求定位。切换年份、保存航班或点击机票后，用约 0.8 秒转到目标位置；打开“减弱动态效果”时直接到达。手指触碰地球会立即停止动画。
@@ -221,8 +221,11 @@ flowchart TB
 flowchart LR
     Tracking["TrackingView 入口"] --> Hub["TransportHubView"]
     Hub --> Flights["FlightsView"]
-    Flights --> Summary["FlightSummary：筛选、统计、合并相同航线"]
+    Hub --> Trains["TrainsView"]
+    Flights --> Summary["TransportSummary：筛选、统计、合并相同路线"]
+    Trains --> Summary
     Flights --> Globe["GlobeView（ARView）"]
+    Trains --> Globe
     Globe --> Camera["GlobeCamera：旋转和缩放计算"]
     Globe --> Arc["GlobeArc：航线网格"]
     Flights --> Form["TransportLegForm"]
@@ -238,15 +241,18 @@ flowchart LR
 | `FlightsView.swift` | 年份、统计、机票列表和选中状态 |
 | `GlobePanelLayout.swift` | 地球与面板的布局，面板的三个停靠位置，与“统计”共用 |
 | `FlightTicketCard.swift` | 机票卡片和菜单 |
-| `FlightSummary.swift` | 筛选、统计、合并航线，不依赖界面 |
+| `TransportSummary.swift` | 飞行和火车共用：筛选、统计、合并路线（`GlobeRoute`）、机场和车站（`GlobeStop`），不依赖界面 |
+| `TransportStatisticsCard.swift`、`TransportText.swift` | 飞行和火车共用的统计面板、距离、时长和当地时间文字 |
 | `TransportTripChoice.swift` | 按出发日期推荐所属行程，以及新行程的内容 |
 | `Globe/GlobeView.swift` | SwiftUI 接口、要显示的内容和点选判断 |
-| `Globe/GlobeSceneView.swift` | `ARView`、手势、动画和机场文字 |
-| `Globe/GlobeModels.swift` | 陆地、海洋、光晕和机场圆点的模型 |
+| `Globe/GlobeSceneView.swift` | `ARView`、手势、动画和机场、车站文字 |
+| `Globe/GlobeModels.swift` | 陆地、海洋、光晕和机场、车站圆点的模型 |
 | `Globe/GlobePalette.swift` | 地球在日间和夜间模式下的颜色与光照 |
-| `Globe/GlobeCamera.swift` | 相机状态与换算，不依赖 RealityKit 界面 |
-| `Globe/GlobeArc.swift` | 航线坐标和网格 |
+| `Globe/GlobeCamera.swift` | 相机状态与换算、各页面的缩放范围（`GlobeZoom`），不依赖 RealityKit 界面 |
+| `Globe/GlobeArc.swift` | 航线和贴地路线的坐标与网格 |
 | `AirportSearchView.swift` | 查找机场 |
+
+“火车”子页面的文件见[“火车”子页面设计](trains.md)第 4 节。
 
 现有文件的改动：
 

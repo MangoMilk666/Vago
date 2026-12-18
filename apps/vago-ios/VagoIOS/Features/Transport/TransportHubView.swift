@@ -25,11 +25,9 @@ struct TransportHubView: View {
             FlightsView(isActive: selectedTab == .flights)
                 .tabItem { Label("飞行", systemImage: "airplane") }
                 .tag(Tab.flights)
-            UnavailableTransportPage(
-                title: "火车", symbol: "tram.fill", message: "火车记录目前可以在行程详情的“交通”中查看和编辑。"
-            )
-            .tabItem { Label("火车", systemImage: "tram.fill") }
-            .tag(Tab.trains)
+            TrainsView(isActive: selectedTab == .trains)
+                .tabItem { Label("火车", systemImage: "tram.fill") }
+                .tag(Tab.trains)
         }
     }
 }

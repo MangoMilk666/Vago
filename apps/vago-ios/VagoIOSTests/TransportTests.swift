@@ -122,15 +122,17 @@ final class TransportTests: XCTestCase {
 
     /// 测试：点在机场上选中机场，点在航线中部选中航线，点在空白处没有结果。
     func testHit() throws {
-        let summary = FlightSummary(legs: [try flight("a", "PVG", "SIN", "2026-03-01T08:00:00+08:00", hours: 5)], year: nil)
+        let summary = TransportSummary(
+            legs: [try flight("a", "PVG", "SIN", "2026-03-01T08:00:00+08:00", hours: 5)], mode: .flight, year: nil
+        )
         let route = try XCTUnwrap(summary.routes.first)
-        let content = GlobeContent(routes: summary.routes, airports: summary.airports)
+        let content = GlobeContent(routes: summary.routes, stops: summary.stops)
         let camera = try XCTUnwrap(GlobeCamera.fitting([route.arc.start, route.arc.end]))
         func hit(_ point: SIMD3<Double>) throws -> GlobeHit? {
             let location = try XCTUnwrap(camera.project(point, in: viewport))
             return GlobeHit.at(location, content: content, camera: camera, viewport: viewport)
         }
-        XCTAssertEqual(try hit(route.arc.start * GlobeArc.groundRadius), .airport("PVG"))
+        XCTAssertEqual(try hit(route.arc.start * GlobeArc.groundRadius), .stop("PVG"))
         XCTAssertEqual(try hit(route.arc.point(at: 0.5, cameraAltitude: camera.altitude)), .route("PVG|SIN"))
         XCTAssertNil(GlobeHit.at(CGPoint(x: 5, y: 155), content: content, camera: camera, viewport: viewport))
     }
@@ -148,22 +150,130 @@ final class TransportTests: XCTestCase {
             try flight("d", "ZZZZ", "SIN", "2026-02-01T09:00:00+08:00", hours: 1),
             try flight("e", "PVG", "NRT", "2026-08-01T09:00:00+08:00", hours: 3),
         ]
-        let all = FlightSummary(legs: legs, year: nil, now: now)
+        let all = TransportSummary(legs: legs, mode: .flight, year: nil, now: now)
         XCTAssertEqual(all.years, [2026, 2025])
-        XCTAssertEqual(all.flights.map(\.uuid), ["e", "d", "b", "a", "c"])
+        XCTAssertEqual(all.legs.map(\.uuid), ["e", "d", "b", "a", "c"])
         XCTAssertEqual(all.routes.map(\.id), ["NRT|PVG", "PVG|SIN", "LAX|NRT"])
         XCTAssertEqual(all.routes.map(\.isUpcoming), [true, false, false])
-        XCTAssertEqual(all.routes[1].flights.map(\.uuid), ["b", "a"])
+        XCTAssertEqual(all.routes[1].legs.map(\.uuid), ["b", "a"])
         XCTAssertEqual(all.latestRoute(now: now)?.id, "PVG|SIN")
+        XCTAssertTrue(all.routes.allSatisfy { !$0.arc.isGrounded })
 
-        let year = FlightSummary(legs: legs, year: 2026, now: now)
+        let year = TransportSummary(legs: legs, mode: .flight, year: 2026, now: now)
         XCTAssertEqual(year.statistics.count, 3)
         XCTAssertEqual(year.statistics.upcomingCount, 1)
         XCTAssertEqual(year.statistics.missingDistanceCount, 1)
         XCTAssertEqual(year.statistics.duration, 11 * 3600)
-        XCTAssertEqual(year.statistics.airportCount, 3)
+        XCTAssertEqual(year.statistics.stopCount, 3)
         // 浦东到樟宜的最短距离约 3,800 km，往返算两次。
-        XCTAssertEqual(year.statistics.distanceKilometers, 2 * 3_800, accuracy: 80)
+        XCTAssertEqual(try XCTUnwrap(year.statistics.distanceKilometers), 2 * 3_800, accuracy: 80)
+    }
+
+    // MARK: - 火车
+
+    /// 测试：只包含火车；车站名称前后有空格时视为同一车站，往返合并成一条贴地路线；
+    /// 缺少坐标和两端相同的行程不画线；车站圆点使用最近一次记录中的坐标；过长的站名截短。
+    func testTrainSummary() throws {
+        let now = try date("2026-06-01T00:00:00Z")
+        let hongqiao = (31.194, 121.320)
+        let beijingSouth = (39.865, 116.379)
+        let legs = [
+            try train("a", "上海虹桥", hongqiao, "北京南", beijingSouth, "2026-03-01T08:00:00+08:00", hours: 4.5),
+            // 坐标与上一段略有不同，名称前后有空格。
+            try train("b", " 北京南 ", (39.866, 116.380), "上海虹桥", hongqiao, "2026-03-05T14:00:00+08:00", hours: 4.5),
+            try train("c", "苏州", nil, "上海虹桥", hongqiao, "2026-03-07T09:00:00+08:00", hours: 0.5),
+            try train("d", "上海虹桥", hongqiao, "上海虹桥", hongqiao, "2026-03-08T09:00:00+08:00", hours: 1),
+            try train("e", "Frankfurt (Main) Hbf", (50.107, 8.663), "Köln Hbf", (50.943, 6.959),
+                      "2026-04-01T10:00:00+02:00", hours: 1),
+            try flight("f", "PVG", "SIN", "2026-03-02T08:00:00+08:00", hours: 5),
+        ]
+        let summary = TransportSummary(legs: legs, mode: .train, year: nil, now: now)
+        XCTAssertEqual(summary.legs.map(\.uuid), ["e", "d", "c", "b", "a"])
+        XCTAssertEqual(summary.routes.map(\.id), ["Frankfurt (Main) Hbf|Köln Hbf", "上海虹桥|北京南"])
+        XCTAssertEqual(summary.routes[1].legs.map(\.uuid), ["b", "a"])
+        XCTAssertTrue(summary.routes.allSatisfy(\.arc.isGrounded))
+
+        let beijing = try XCTUnwrap(summary.stops.first { $0.name == "北京南" })
+        let latest = GlobePosition.direction(latitude: 39.866, longitude: 116.380)
+        XCTAssertEqual(simd_length(beijing.direction - latest), 0, accuracy: 1e-12)
+        XCTAssertNil(summary.stops.first { $0.name == "苏州" })
+        XCTAssertEqual(summary.stops.first { $0.name == "Frankfurt (Main) Hbf" }?.label, "Frankf…")
+        XCTAssertEqual(beijing.label, "北京南")
+        XCTAssertEqual(summary.statistics.stopCount, 5)
+    }
+
+    /// 测试：贴地路线的每个点都在地面高度，不随相机高度升起。
+    func testGroundedRouteStaysOnGround() throws {
+        let start = GlobePosition.direction(latitude: 31.194, longitude: 121.320)
+        let end = GlobePosition.direction(latitude: 31.300, longitude: 120.600)
+        let arc = try XCTUnwrap(GlobeArc(from: start, to: end, isGrounded: true))
+        for altitude in [0.02, 0.5, 3.5] {
+            for point in arc.points(cameraAltitude: altitude) {
+                XCTAssertEqual(simd_length(point), GlobeArc.groundRadius, accuracy: 1e-12)
+            }
+        }
+    }
+
+    /// 测试：火车距离与“统计”子页面的 TransportDistance 相同；未出发的不计入，缺少坐标的单独计数，
+    /// 还有行程没有算出距离时显示为计算中。
+    func testTrainDistanceMatchesStatistics() throws {
+        let now = try date("2026-06-01T00:00:00Z")
+        let legs = [
+            try train("a", "上海虹桥", (31.194, 121.320), "北京南", (39.865, 116.379), "2026-03-01T08:00:00+08:00", hours: 4.5),
+            try train("b", "苏州", nil, "上海虹桥", (31.194, 121.320), "2026-03-07T09:00:00+08:00", hours: 0.5),
+            try train("c", "上海虹桥", (31.194, 121.320), "杭州东", (30.291, 120.213), "2026-08-01T09:00:00+08:00", hours: 1),
+        ]
+        let distances = Dictionary(uniqueKeysWithValues: legs.map { ($0.uuid, TransportDistance(leg: $0, points: [])) })
+        let statistics = TransportSummary(legs: legs, mode: .train, year: nil, trainDistances: distances, now: now)
+            .statistics
+        XCTAssertEqual(statistics.count, 2)
+        XCTAssertEqual(statistics.upcomingCount, 1)
+        XCTAssertEqual(statistics.missingDistanceCount, 1)
+        XCTAssertEqual(statistics.duration, 5 * 3600)
+        XCTAssertEqual(try XCTUnwrap(statistics.distanceKilometers), try XCTUnwrap(distances["a"]?.kilometers), accuracy: 1e-9)
+
+        let report = FootprintStatisticsReport(days: [], transports: Array(distances.values), now: now)
+        XCTAssertEqual(
+            FootprintStatistics(report: report, range: .all).distance.train,
+            try XCTUnwrap(statistics.distanceKilometers), accuracy: 1e-9
+        )
+
+        XCTAssertNil(TransportSummary(legs: legs, mode: .train, year: nil, now: now).statistics.distanceKilometers)
+        var partial = distances
+        partial["a"] = nil
+        XCTAssertNil(
+            TransportSummary(legs: legs, mode: .train, year: nil, trainDistances: partial, now: now)
+                .statistics.distanceKilometers
+        )
+    }
+
+    /// 测试：火车页面可以放大到 0.02，飞行页面仍限制在 0.08；定位到很短的路线时也不低于各自的下限。
+    func testGroundZoom() throws {
+        var flight = GlobeCamera(latitude: 30, longitude: 120)
+        var train = GlobeCamera(latitude: 30, longitude: 120, zoom: .ground)
+        for _ in 0..<50 {
+            flight = flight.zoomed(by: 2)
+            train = train.zoomed(by: 2)
+        }
+        XCTAssertEqual(flight.altitude, 0.08)
+        XCTAssertEqual(train.altitude, 0.02)
+        XCTAssertEqual(train.rotated(by: CGSize(width: 10, height: 10), in: viewport).zoom, .ground)
+
+        let start = GlobePosition.direction(latitude: 31.194, longitude: 121.320)
+        let end = GlobePosition.direction(latitude: 31.300, longitude: 121.100)
+        let arc = try XCTUnwrap(GlobeArc(from: start, to: end, isGrounded: true))
+        XCTAssertEqual(try XCTUnwrap(GlobeCamera.fitting(arc.framingPoints)).altitude, 0.25)
+        let fitted = try XCTUnwrap(GlobeCamera.fitting(arc.framingPoints, zoom: .ground))
+        XCTAssertEqual(fitted.altitude, 0.06)
+        XCTAssertEqual(fitted.zoom, .ground)
+    }
+
+    /// 测试：车票上的跨零点到达标注。
+    func testTrainDayOffset() throws {
+        let night = try train("a", "北京西", nil, "广州南", nil, "2026-03-01T21:00:00+08:00", hours: 9)
+        XCTAssertEqual(TransportText.dayOffset(night), "+1")
+        XCTAssertEqual(TransportText.time(night.arrivalAt, night.arrivalZone), "06:00")
+        XCTAssertEqual(night.departureYear, 2026)
     }
 
     /// 测试：向东跨越日期变更线时，到达日期比出发日期早一天；向西时晚一天。
@@ -175,9 +285,9 @@ final class TransportTests: XCTestCase {
 
     /// 测试：时长的文字。
     func testDurationText() {
-        XCTAssertEqual(FlightText.duration(38 * 3600), "1 天 14 小时")
-        XCTAssertEqual(FlightText.duration(5.5 * 3600), "5 小时 30 分")
-        XCTAssertEqual(FlightText.duration(0), "0 分")
+        XCTAssertEqual(TransportText.duration(38 * 3600), "1 天 14 小时")
+        XCTAssertEqual(TransportText.duration(5.5 * 3600), "5 小时 30 分")
+        XCTAssertEqual(TransportText.duration(0), "0 分")
     }
 
     /// 测试：三字码匹配排在名称匹配前面，不存在时返回空。
@@ -360,6 +470,23 @@ final class TransportTests: XCTestCase {
             departureUtcOffsetMinutes: (start?.timeZone ?? .gmt).offsetMinutes(at: departureAt),
             arrivalPlace: to, arrivalLatitude: end?.latitude, arrivalLongitude: end?.longitude, arrivalAt: arrivalAt,
             arrivalUtcOffsetMinutes: (end?.timeZone ?? .gmt).offsetMinutes(at: arrivalAt)
+        )
+    }
+
+    /// 中国标准时间的火车行程；坐标为 nil 时表示没有填写。
+    private func train(
+        _ uuid: String, _ from: String, _ fromCoordinate: (Double, Double)?, _ to: String,
+        _ toCoordinate: (Double, Double)?, _ departure: String, hours: Double
+    ) throws -> TransportLeg {
+        let departureAt = try date(departure)
+        let arrivalAt = departureAt.addingTimeInterval(hours * 3600)
+        let offset = try XCTUnwrap(Int(departure.suffix(6).prefix(3))) * 60
+        return TransportLeg(
+            uuid: uuid, tripUuid: "trip", mode: .train, departurePlace: from,
+            departureLatitude: fromCoordinate?.0, departureLongitude: fromCoordinate?.1, departureAt: departureAt,
+            departureUtcOffsetMinutes: offset,
+            arrivalPlace: to, arrivalLatitude: toCoordinate?.0, arrivalLongitude: toCoordinate?.1, arrivalAt: arrivalAt,
+            arrivalUtcOffsetMinutes: offset
         )
     }
 

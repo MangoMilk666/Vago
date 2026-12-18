@@ -146,19 +146,9 @@ struct FlightTicketCard: View {
         }
     }
 
-    /// 当地时间，固定使用 24 小时制。
-    private func time(_ date: Date, _ zone: TimeZone) -> String {
-        date.formatted(Date.VerbatimFormatStyle(
-            format: "\(hour: .twoDigits(clock: .twentyFourHour, hourCycle: .zeroBased)):\(minute: .twoDigits)",
-            timeZone: zone, calendar: Calendar(identifier: .gregorian)
-        ))
-    }
+    private func time(_ date: Date, _ zone: TimeZone) -> String { TransportText.time(date, zone) }
 
-    /// 到达日期与出发日期不同时显示，例如 +1。
-    private var dayOffsetText: String {
-        let offset = flight.arrivalDayOffset
-        return offset == 0 ? "" : offset > 0 ? "+\(offset)" : "\(offset)"
-    }
+    private var dayOffsetText: String { TransportText.dayOffset(flight) }
 
     private var accessibilityText: String {
         var parts = [

@@ -34,7 +34,7 @@ struct FlightsView: View {
     @State private var errorMessage: String?
 
     var body: some View {
-        let summary = FlightSummary(legs: tripContext.transportLegs, year: year)
+        let summary = TransportSummary(legs: tripContext.transportLegs, mode: .flight, year: year)
         NavigationStack {
             VStack(spacing: 0) {
                 if summary.years.count > 0 {
@@ -69,7 +69,7 @@ struct FlightsView: View {
         }
         .onChange(of: year) { _, year in
             selection = nil
-            fitAll(FlightSummary(legs: tripContext.transportLegs, year: year))
+            fitAll(TransportSummary(legs: tripContext.transportLegs, mode: .flight, year: year))
         }
         .onChange(of: summary.years) { _, years in
             // 如果所选年份的最后一段航班被删除，回到全部年份。
@@ -100,31 +100,31 @@ struct FlightsView: View {
 
     // MARK: - 地球
 
-    private func globeContent(_ summary: FlightSummary) -> GlobeContent {
+    private func globeContent(_ summary: TransportSummary) -> GlobeContent {
         let palette = GlobePalette.palette(for: colorScheme)
         var content = GlobeContent(
-            routes: summary.routes, airports: summary.airports,
+            mode: .flight, routes: summary.routes, stops: summary.stops,
             // 日间固定用近黑色；夜间取主题中较亮的一端，在深色地球上更清楚。
             accent: palette.route ?? theme.routeColor(step: 1, of: 2, for: colorScheme),
             palette: palette
         )
         switch selection {
         case let .flight(uuid):
-            guard let flight = summary.flights.first(where: { $0.uuid == uuid }), let arc = flight.arc else { break }
-            content.highlightedRouteIDs = [FlightRoute.id(for: flight)]
-            content.highlightedCodes = [flight.departurePlace, flight.arrivalPlace]
+            guard let flight = summary.legs.first(where: { $0.uuid == uuid }), let arc = flight.arc else { break }
+            content.highlightedRouteIDs = [GlobeRoute.id(for: flight)]
+            content.highlightedStopNames = [flight.departureStopName, flight.arrivalStopName]
             content.animatedArc = arc
         case let .airport(code):
-            let routes = summary.routes.filter { $0.codes.contains(code) }
+            let routes = summary.routes.filter { $0.stopNames.contains(code) }
             content.highlightedRouteIDs = Set(routes.map(\.id))
-            content.highlightedCodes = Set(routes.flatMap(\.codes)).union([code])
+            content.highlightedStopNames = Set(routes.flatMap(\.stopNames)).union([code])
         case nil:
             break
         }
         return content
     }
 
-    private func controls(_ summary: FlightSummary) -> some View {
+    private func controls(_ summary: TransportSummary) -> some View {
         VStack(spacing: 8) {
             Button("放大", systemImage: "plus.magnifyingglass") { send(.zoom(2)) }
             Button("缩小", systemImage: "minus.magnifyingglass") { send(.zoom(0.5)) }
@@ -143,7 +143,7 @@ struct FlightsView: View {
         command = GlobeCommand(id: command.id + 1, action: action, isAnimated: isAnimated)
     }
 
-    private func showInitialPosition(_ summary: FlightSummary) {
+    private func showInitialPosition(_ summary: TransportSummary) {
         if let route = summary.latestRoute() {
             send(.fit(route.arc.framingPoints), isAnimated: false)
         } else {
@@ -152,16 +152,16 @@ struct FlightsView: View {
         }
     }
 
-    private func fitAll(_ summary: FlightSummary) {
+    private func fitAll(_ summary: TransportSummary) {
         // 如果只有缺少坐标的航班，保持当前视角。
-        if !summary.airports.isEmpty { send(.fit(summary.airports.map(\.direction))) }
+        if !summary.stops.isEmpty { send(.fit(summary.stops.map(\.direction))) }
     }
 
-    private func select(_ hit: GlobeHit?, in summary: FlightSummary) {
+    private func select(_ hit: GlobeHit?, in summary: TransportSummary) {
         switch hit {
-        case let .airport(code): selection = .airport(code)
+        case let .stop(code): selection = .airport(code)
         case let .route(id):
-            selection = summary.routes.first { $0.id == id }.map { .flight($0.flights[0].uuid) }
+            selection = summary.routes.first { $0.id == id }.map { .flight($0.legs[0].uuid) }
             scrollRequest += 1
         case nil: selection = nil
         }
@@ -203,14 +203,14 @@ struct FlightsView: View {
             .accessibilityAddTraits(year == value ? .isSelected : [])
     }
 
-    private func panelContent(_ summary: FlightSummary) -> some View {
+    private func panelContent(_ summary: TransportSummary) -> some View {
         ScrollViewReader { scroll in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 14) {
-                    if summary.flights.isEmpty {
+                    if summary.legs.isEmpty {
                         emptyContent
                     } else {
-                        FlightStatisticsCard(statistics: summary.statistics)
+                        TransportStatisticsCard(mode: .flight, statistics: summary.statistics)
                         tickets(summary)
                     }
                 }
@@ -235,8 +235,8 @@ struct FlightsView: View {
     }
 
     @ViewBuilder
-    private func tickets(_ summary: FlightSummary) -> some View {
-        let groups = Dictionary(grouping: summary.flights, by: \.departureYear)
+    private func tickets(_ summary: TransportSummary) -> some View {
+        let groups = Dictionary(grouping: summary.legs, by: \.departureYear)
         ForEach(groups.keys.sorted(by: >), id: \.self) { year in
             HStack {
                 Text(String(year)).font(.subheadline.monospacedDigit()).foregroundStyle(.secondary)
@@ -271,83 +271,5 @@ struct FlightsView: View {
         } catch {
             errorMessage = error.localizedDescription
         }
-    }
-}
-
-enum FlightText {
-    static func distance(_ kilometers: Double) -> String {
-        "\(kilometers.formatted(.number.precision(.fractionLength(0)).grouping(.automatic))) km"
-    }
-
-    /// 例如“1 天 14 小时”或“5 小时 30 分”。
-    static func duration(_ seconds: TimeInterval) -> String {
-        let minutes = Int((seconds / 60).rounded())
-        let (days, hours) = (minutes / 1440, minutes / 60 % 24)
-        if days > 0 { return hours > 0 ? "\(days) 天 \(hours) 小时" : "\(days) 天" }
-        if hours > 0 { return minutes % 60 > 0 ? "\(hours) 小时 \(minutes % 60) 分" : "\(hours) 小时" }
-        return "\(minutes) 分"
-    }
-}
-
-private struct FlightStatisticsCard: View {
-    let statistics: FlightStatistics
-    @Environment(\.appTheme) private var theme
-    @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.dynamicTypeSize) private var typeSize
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            // 如果使用辅助功能字号，改为单列，数字不会被截断。
-            if typeSize.isAccessibilitySize {
-                count
-                distance
-                duration
-                airports
-            } else {
-                Grid(alignment: .leading, horizontalSpacing: 20, verticalSpacing: 16) {
-                    GridRow {
-                        count
-                        distance
-                    }
-                    GridRow {
-                        duration
-                        airports
-                    }
-                }
-            }
-            Text(footnote).font(.caption).foregroundStyle(.white.opacity(0.75))
-        }
-        .foregroundStyle(.white)
-        .padding(18)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            LinearGradient(
-                // 日间面板是白色，底部过于透明时白字看不清。
-                colors: [theme.accent, theme.accent.opacity(colorScheme == .dark ? 0.65 : 0.88)],
-                startPoint: .top, endPoint: .bottom
-            ),
-            in: RoundedRectangle(cornerRadius: 20)
-        )
-    }
-
-    private var count: some View { item("飞行", "\(statistics.count) 次") }
-    private var distance: some View { item("距离", FlightText.distance(statistics.distanceKilometers)) }
-    private var duration: some View { item("飞行时长", FlightText.duration(statistics.duration)) }
-    private var airports: some View { item("机场", "\(statistics.airportCount) 个") }
-
-    private func item(_ title: String, _ value: String) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(title).font(.subheadline).foregroundStyle(.white.opacity(0.85))
-            Text(value).font(.title2.bold()).minimumScaleFactor(0.7)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .accessibilityElement(children: .combine)
-    }
-
-    private var footnote: String {
-        var text = "距离按最短航线估算。"
-        if statistics.missingDistanceCount > 0 { text += "\(statistics.missingDistanceCount) 段缺少机场坐标，未计入距离。" }
-        if statistics.upcomingCount > 0 { text += "另有 \(statistics.upcomingCount) 段未出发。" }
-        return text
     }
 }

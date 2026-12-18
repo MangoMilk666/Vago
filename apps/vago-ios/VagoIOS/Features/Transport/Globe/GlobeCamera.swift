@@ -40,20 +40,36 @@ struct GlobeViewport: Equatable {
     var verticalFieldOfView: Double { 2 * atan(Double(max(size.height, 1)) / 2 / focalLength) }
 }
 
+/// 一个页面允许放大到什么程度。高度以地球半径为 1。
+struct GlobeZoom: Equatable {
+    // 相机最低离地多高。
+    let minimumAltitude: Double
+    // 转到某条路线或某组位置时最低降到多高，保留周围的海岸线作为参照。
+    let minimumFitAltitude: Double
+
+    /// “飞行”和“统计”页面：最低约 510 km。
+    static let standard = GlobeZoom(minimumAltitude: 0.08, minimumFitAltitude: 0.25)
+    /// “火车”页面：最低约 130 km，画面较短一边约覆盖 90 km，能看清城市之间的路线。
+    static let ground = GlobeZoom(minimumAltitude: 0.02, minimumFitAltitude: 0.06)
+}
+
 /// 地球的视角：相机始终朝向球心，北方朝上。
 struct GlobeCamera: Equatable {
-    static let altitudeRange = 0.08...3.5
+    // “飞行”和“统计”页面的高度范围；“火车”页面的最低高度见 GlobeZoom.ground。
+    static let altitudeRange = GlobeZoom.standard.minimumAltitude...3.5
     static let latitudeRange = -85.0...85.0
 
     var latitude: Double
     var longitude: Double
     // 相机离地面的高度，以地球半径为 1。
     var altitude: Double
+    let zoom: GlobeZoom
 
-    init(latitude: Double, longitude: Double, altitude: Double = 2.6) {
+    init(latitude: Double, longitude: Double, altitude: Double = 2.6, zoom: GlobeZoom = .standard) {
+        self.zoom = zoom
         self.latitude = Self.clamp(latitude, Self.latitudeRange)
         self.longitude = Self.wrap(longitude)
-        self.altitude = Self.clamp(altitude, Self.altitudeRange)
+        self.altitude = Self.clamp(altitude, zoom.minimumAltitude...Self.altitudeRange.upperBound)
     }
 
     var distance: Double { 1 + altitude }
@@ -80,17 +96,17 @@ struct GlobeCamera: Equatable {
         return GlobeCamera(
             latitude: latitude + translation.height * scale,
             longitude: longitude - translation.width * longitudeScale,
-            altitude: altitude
+            altitude: altitude, zoom: zoom
         )
     }
 
     /// scale 大于 1 时放大。
     func zoomed(by scale: Double) -> GlobeCamera {
-        GlobeCamera(latitude: latitude, longitude: longitude, altitude: altitude / max(scale, 0.01))
+        GlobeCamera(latitude: latitude, longitude: longitude, altitude: altitude / max(scale, 0.01), zoom: zoom)
     }
 
     /// 转到能看见全部位置的视角；没有位置时返回 nil。
-    static func fitting(_ points: [SIMD3<Double>]) -> GlobeCamera? {
+    static func fitting(_ points: [SIMD3<Double>], zoom: GlobeZoom = .standard) -> GlobeCamera? {
         let directions = points.map { simd_normalize($0) }
         guard let first = directions.first else { return nil }
         let sum = directions.reduce(SIMD3<Double>(), +)
@@ -112,8 +128,8 @@ struct GlobeCamera: Equatable {
         }.max()!
         return GlobeCamera(
             latitude: camera.latitude, longitude: camera.longitude,
-            // 单个机场或很短的航线不放到最大，保留周围的海岸线作为参照。
-            altitude: max(distance - 1, 0.25)
+            // 单个位置或很短的路线不放到最大，保留周围的海岸线作为参照。
+            altitude: max(distance - 1, zoom.minimumFitAltitude), zoom: zoom
         )
     }
 
@@ -122,7 +138,7 @@ struct GlobeCamera: Equatable {
         GlobeCamera(
             latitude: latitude + (target.latitude - latitude) * progress,
             longitude: longitude + Self.wrap(target.longitude - longitude) * progress,
-            altitude: altitude * pow(target.altitude / altitude, progress)
+            altitude: altitude * pow(target.altitude / altitude, progress), zoom: target.zoom
         )
     }
 

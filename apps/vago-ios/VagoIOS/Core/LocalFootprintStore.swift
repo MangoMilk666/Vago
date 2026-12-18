@@ -459,6 +459,13 @@ final class LocalFootprintStore: ObservableObject {
         return (summaries, try await worker.transportDistances(userUuid: userUuid, legs: legs))
     }
 
+    /// 计算飞行和火车的距离，与“统计”页面使用同一个方法：火车优先使用乘坐期间的 GPS 点。
+    func transportDistances(userUuid: String, legs: [TransportLeg]) async throws -> [TransportDistance] {
+        guard let container else { throw FootprintStorageError.unavailable }
+        let worker = await Task.detached { FootprintStatisticsWorker(modelContainer: container) }.value
+        return try await worker.transportDistances(userUuid: userUuid, legs: legs)
+    }
+
     /// 判断某次导入的足迹是否可能已有服务端副本。
     func hasUploadedFootprints(userUuid: String, batchUuid: String) -> Bool {
         let user = userUuid

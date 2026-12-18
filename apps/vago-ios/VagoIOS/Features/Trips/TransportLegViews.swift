@@ -203,7 +203,7 @@ struct TransportLegForm: View {
             }
             .autocorrectionDisabled()
             .themedScrollBackground()
-            .navigationTitle((leg == nil ? "添加" : "编辑") + (fixedMode == .flight ? "航班" : "交通行程"))
+            .navigationTitle((leg == nil ? "添加" : "编辑") + formSubject)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
@@ -211,6 +211,14 @@ struct TransportLegForm: View {
                     Button("保存", action: save).disabled(!hasPlaces || tripChoice == nil || problem != nil)
                 }
             }
+        }
+    }
+
+    private var formSubject: String {
+        switch fixedMode {
+        case .flight: "航班"
+        case .train: "火车行程"
+        case nil: "交通行程"
         }
     }
 
@@ -282,6 +290,16 @@ struct TransportLegForm: View {
                 NavigationLink("查找机场") {
                     AirportSearchView { endpoint.wrappedValue.place = $0.code }
                 }
+            } else {
+                NavigationLink("查找车站") {
+                    StationSearchView { station in
+                        endpoint.wrappedValue.place = station.name
+                        endpoint.wrappedValue.latitude = String(station.latitude)
+                        endpoint.wrappedValue.longitude = String(station.longitude)
+                        // 当地时间保持不变，只换时区。
+                        if let zone = station.timeZone { endpoint.wrappedValue.zone = zone }
+                    }
+                }
             }
             DatePicker("当地时间", selection: endpoint.wallTime)
                 .environment(\.timeZone, .gmt)
@@ -302,7 +320,7 @@ struct TransportLegForm: View {
             } else if mode == .flight, endpoint.wrappedValue.place.nonBlank != nil {
                 Text("机场表中没有这个三字码，请选择时区；地图上不会画出这段航线。")
             } else if mode == .train {
-                Text("填写两端坐标后，地图才会在没有 GPS 记录时画出这段路线。")
+                Text("坐标可以用“查找车站”填入，也可以手动填写。填写两端坐标后，“火车”页面的地球才会画出这段路线，行程地图在没有 GPS 记录时也会画出。")
             }
         }
     }

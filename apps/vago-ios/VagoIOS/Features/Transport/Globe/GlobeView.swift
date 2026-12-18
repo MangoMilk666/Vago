@@ -9,7 +9,7 @@ struct GlobeCommand: Equatable {
         case fit([SIMD3<Double>])
         // 大于 1 为放大。
         case zoom(Double)
-        // 对准指定经度的赤道，用于没有航班的时候。
+        // 对准指定经度的赤道，用于没有行程的时候。
         case longitude(Double)
     }
 
@@ -39,34 +39,36 @@ struct GlobeView: UIViewRepresentable {
 }
 
 struct GlobeContent: Equatable {
-    var routes: [FlightRoute] = []
-    var airports: [FlightAirport] = []
-    // 选中的航线，或经过选中机场的全部航线；为空时没有选中。
+    var mode = TransportMode.flight
+    var routes: [GlobeRoute] = []
+    var stops: [GlobeStop] = []
+    // 选中的路线，或经过选中机场、车站的全部路线；为空时没有选中。
     var highlightedRouteIDs: Set<String> = []
-    var highlightedCodes: Set<String> = []
-    // 选中航班的弧线，亮点沿它从出发地移动到目的地。
+    var highlightedStopNames: Set<String> = []
+    // 选中行程的路线，亮点沿它从出发地移动到目的地。
     var animatedArc: GlobeArc?
     var accent = Color.white
     // “统计”页面显示的到过的位置，为空时不显示；颜色同样使用 accent。
     var places: GlobePlaces?
     var palette = GlobePalette.night
+    var zoom = GlobeZoom.standard
 }
 
 enum GlobeHit: Equatable {
-    case airport(String)
+    case stop(String)
     case route(String)
 
-    /// 手指附近的机场或航线。航线的两端总是机场，所以先判断机场。
+    /// 手指附近的机场、车站或路线。路线的两端总是机场或车站，所以先判断它们。
     static func at(
         _ location: CGPoint, content: GlobeContent, camera: GlobeCamera, viewport: GlobeViewport
     ) -> GlobeHit? {
-        let airports = content.airports.compactMap { airport in
-            camera.project(airport.direction * GlobeArc.groundRadius, in: viewport).map {
-                (code: airport.code, distance: hypot($0.x - location.x, $0.y - location.y))
+        let stops = content.stops.compactMap { stop in
+            camera.project(stop.direction * GlobeArc.groundRadius, in: viewport).map {
+                (name: stop.name, distance: hypot($0.x - location.x, $0.y - location.y))
             }
         }
-        if let nearest = airports.min(by: { $0.distance < $1.distance }), nearest.distance <= 16 {
-            return .airport(nearest.code)
+        if let nearest = stops.min(by: { $0.distance < $1.distance }), nearest.distance <= 16 {
+            return .stop(nearest.name)
         }
         let routes = content.routes.map { route in
             let points = route.arc.points(cameraAltitude: camera.altitude).map { camera.project($0, in: viewport) }

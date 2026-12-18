@@ -69,8 +69,8 @@ enum GlobeModels {
         )
     }
 
-    /// 贴近地面的圆点，尺寸单位为 pt，由地球视图按缩放比例换算。
-    static func airport(direction: SIMD3<Double>, color: UIColor) -> Entity {
+    /// 机场或车站：贴近地面的圆点，尺寸单位为 pt，由地球视图按缩放比例换算。
+    static func stop(direction: SIMD3<Double>, color: UIColor) -> Entity {
         let entity = Entity()
         let outer = ModelEntity(mesh: .generatePlane(width: 10, depth: 10, cornerRadius: 5), materials: [
             UnlitMaterial(color: color),
