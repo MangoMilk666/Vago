@@ -276,6 +276,95 @@ final class TransportTests: XCTestCase {
         XCTAssertEqual(night.departureYear, 2026)
     }
 
+    /// 测试：从火车行程整理记录过的车站。出发站和到达站都算，首尾空格不同的合并，坐标取最近一次带坐标的记录，飞行不算。
+    func testRecordedStations() throws {
+        let legs = [
+            try train("a", "上海虹桥", (31.19, 121.32), "北京南", (39.86, 116.37), "2026-03-01T08:00:00+08:00", hours: 5),
+            try train("b", " 上海虹桥 ", nil, "杭州东", nil, "2026-04-01T08:00:00+08:00", hours: 1),
+            try train("c", "杭州东", (30.29, 120.21), "上海虹桥", (31.0, 121.0), "2026-02-01T08:00:00+08:00", hours: 1),
+            try flight("d", "PVG", "PEK", "2026-05-01T08:00:00+08:00", hours: 2),
+        ]
+        let stations = RecordedStation.list(from: legs)
+        XCTAssertEqual(stations.map(\.name), ["上海虹桥", "杭州东", "北京南"])
+
+        let hongqiao = stations[0]
+        XCTAssertEqual(hongqiao.useCount, 3)
+        XCTAssertEqual(hongqiao.latitude, 31.19)
+        XCTAssertEqual(hongqiao.longitude, 121.32)
+        XCTAssertEqual(hongqiao.offsetDate, try date("2026-03-01T08:00:00+08:00"))
+        XCTAssertEqual(hongqiao.lastUsedAt, try date("2026-04-01T08:00:00+08:00"))
+        XCTAssertEqual(hongqiao.utcOffsetMinutes, 480)
+
+        let hangzhou = stations[1]
+        XCTAssertEqual(hangzhou.useCount, 2)
+        XCTAssertEqual(hangzhou.latitude, 30.29)
+        XCTAssertEqual(hangzhou.offsetDate, try date("2026-02-01T08:00:00+08:00"))
+
+        // 到达站的时差时刻用到达时间，最近使用时间仍是那次的出发时间。
+        let beijing = stations[2]
+        XCTAssertEqual(beijing.useCount, 1)
+        XCTAssertEqual(beijing.offsetDate, try date("2026-03-01T13:00:00+08:00"))
+        XCTAssertEqual(beijing.lastUsedAt, try date("2026-03-01T08:00:00+08:00"))
+
+        // 所有记录都没有坐标时，坐标为空，时差取最近一次记录。
+        let bare = RecordedStation.list(from: [
+            try train("e", "Basel SBB", nil, "Zürich HB", nil, "2026-01-10T09:00:00+01:00", hours: 1),
+        ])
+        XCTAssertNil(bare[0].latitude)
+        XCTAssertEqual(bare[0].utcOffsetMinutes, 60)
+    }
+
+    /// 测试：记录过的车站的匹配和排序。
+    func testRecordedStationMatching() throws {
+        let day = try date("2026-03-01T08:00:00+08:00")
+        func station(_ name: String, _ count: Int, _ daysAgo: Double) -> RecordedStation {
+            RecordedStation(
+                name: name, latitude: nil, longitude: nil, utcOffsetMinutes: 480, offsetDate: day,
+                useCount: count, lastUsedAt: day.addingTimeInterval(-daysAgo * 86400), lastUsedOffsetMinutes: 480
+            )
+        }
+
+        // 不区分大小写和重音。
+        let swiss = [station("Zürich HB", 1, 0), station("Basel SBB", 1, 0)]
+        XCTAssertEqual(RecordedStation.matching("zurich", in: swiss).map(\.name), ["Zürich HB"])
+        XCTAssertEqual(RecordedStation.matching("SBB", in: swiss).map(\.name), ["Basel SBB"])
+
+        // 开头匹配的在前；都开头匹配时按次数，次数相同按最近使用时间。
+        let shanghai = [
+            station("新上海", 9, 0), station("上海南", 2, 5), station("上海站", 2, 1), station("上海虹桥", 4, 9),
+        ]
+        XCTAssertEqual(
+            RecordedStation.matching(" 上海 ", in: shanghai).map(\.name), ["上海虹桥", "上海站", "上海南", "新上海"]
+        )
+        XCTAssertEqual(RecordedStation.matching("广州", in: shanghai), [])
+
+        // 有文字时最多 5 个；搜索框为空时按最近使用时间最多 8 个。
+        let many = (1...10).map { station("站\($0)", 1, Double($0)) }
+        XCTAssertEqual(RecordedStation.matching("站", in: many).count, RecordedStation.matchLimit)
+        XCTAssertEqual(RecordedStation.matching("", in: many).map(\.name), (1...8).map { "站\($0)" })
+    }
+
+    /// 测试：选中记录过的车站时的时区。时差与表单当前时区相同时沿用当前时区，不同时改为固定时差。
+    func testRecordedStationZone() throws {
+        func station(offset: Int, at text: String) throws -> RecordedStation {
+            let at = try date(text)
+            return RecordedStation(
+                name: "站", latitude: nil, longitude: nil, utcOffsetMinutes: offset, offsetDate: at,
+                useCount: 1, lastUsedAt: at, lastUsedOffsetMinutes: offset
+            )
+        }
+        let shanghai = try XCTUnwrap(TimeZone(identifier: "Asia/Shanghai"))
+        let berlin = try XCTUnwrap(TimeZone(identifier: "Europe/Berlin"))
+
+        XCTAssertEqual(try station(offset: 480, at: "2026-01-15T08:00:00+08:00").zone(keeping: shanghai), shanghai)
+        // 柏林冬季 +1、夏季 +2，按记录时刻比较，两种都沿用地区时区。
+        XCTAssertEqual(try station(offset: 60, at: "2026-01-15T08:00:00+01:00").zone(keeping: berlin), berlin)
+        XCTAssertEqual(try station(offset: 120, at: "2026-07-15T08:00:00+02:00").zone(keeping: berlin), berlin)
+
+        let fixed = try station(offset: 60, at: "2026-01-15T08:00:00+01:00").zone(keeping: shanghai)
+        XCTAssertEqual(fixed.secondsFromGMT(for: try date("2026-07-15T08:00:00+02:00")), 3600)
+    }
+
     /// 测试：向东跨越日期变更线时，到达日期比出发日期早一天；向西时晚一天。
     func testArrivalDayOffset() throws {
         XCTAssertEqual(try flight("a", "NRT", "LAX", "2026-03-02T00:30:00+09:00", hours: 10).arrivalDayOffset, -1)

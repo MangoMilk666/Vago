@@ -292,12 +292,22 @@ struct TransportLegForm: View {
                 }
             } else {
                 NavigationLink("查找车站") {
-                    StationSearchView { station in
+                    StationSearchView(stations: RecordedStation.list(from: tripContext.transportLegs)) { station in
                         endpoint.wrappedValue.place = station.name
-                        endpoint.wrappedValue.latitude = String(station.latitude)
-                        endpoint.wrappedValue.longitude = String(station.longitude)
+                        // 记录过的车站没有坐标时，保留表单中原来的坐标。
+                        if let latitude = station.latitude, let longitude = station.longitude {
+                            endpoint.wrappedValue.latitude = String(latitude)
+                            endpoint.wrappedValue.longitude = String(longitude)
+                        }
                         // 当地时间保持不变，只换时区。
-                        if let zone = station.timeZone { endpoint.wrappedValue.zone = zone }
+                        switch station.zone {
+                        case .region(let zone):
+                            endpoint.wrappedValue.zone = zone
+                        case .recorded(let recorded):
+                            endpoint.wrappedValue.zone = recorded.zone(keeping: endpoint.wrappedValue.zone)
+                        case nil:
+                            break
+                        }
                     }
                 }
             }
